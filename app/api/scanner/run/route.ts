@@ -1,0 +1,59 @@
+import { NextResponse } from "next/server";
+import { pipeline } from "@/lib/agents/pipeline";
+import { supabase } from "@/lib/supabase";
+
+export async function POST(request: Request) {
+  try {
+    let weights = { flow: 0.35, technical: 0.25, news: 0.20, fundamental: 0.10, market: 0.10 };
+    try {
+      const body = await request.json();
+      if (body) weights = { ...weights, ...body };
+    } catch {
+      // Body empty, use defaults
+    }
+
+    // Helper to update progress status in Supabase
+    const updateStatus = async (progress: number, message: string, isRunning: boolean) => {
+      try {
+        await supabase
+          .from("scan_status")
+          .upsert({
+            id: 1, // Single status tracking row
+            is_running: isRunning,
+            progress,
+            message,
+            updated_at: new Date().toISOString(),
+            ...(isRunning ? {} : { last_run: new Date().toISOString() })
+          });
+      } catch (dbErr) {
+        console.error("Failed to update scan status in Supabase:", dbErr);
+      }
+    };
+
+    // Trigger pipeline in background without awaiting to prevent HTTP timeout
+    (async () => {
+      try {
+        console.log("Starting background market scan...");
+        await updateStatus(0, "Scanning market universe...", true);
+        
+        await pipeline.runPipeline(weights, async (pct, msg) => {
+          console.log(`Scan Progress [${pct}%]: ${msg}`);
+          await updateStatus(pct, msg, pct < 100);
+        });
+        
+        console.log("Background market scan completed successfully.");
+      } catch (scanErr: any) {
+        console.error("Background scanner pipeline failed:", scanErr);
+        await updateStatus(0, `Failed: ${scanErr.message || scanErr}`, false);
+      }
+    })();
+
+    return NextResponse.json({
+      message: "Scan started successfully in the background. Check progress on Dashboard."
+    });
+  } catch (err: any) {
+    console.error("Scanner route failure:", err);
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+export const dynamic = "force-dynamic";

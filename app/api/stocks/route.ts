@@ -1,0 +1,68 @@
+import { NextResponse } from "next/server";
+import { supabase } from "@/lib/supabase";
+import { IDX_STOCK_UNIVERSE } from "@/lib/market_universe";
+
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const sector = searchParams.get("sector");
+    const search = searchParams.get("search");
+
+    // Try fetching from Supabase
+    let query = supabase.from("stocks").select("*");
+
+    if (sector) {
+      query = query.eq("sector", sector);
+    }
+
+    if (search) {
+      query = query.or(`ticker.ilike.%${search}%,name.ilike.%${search}%`);
+    }
+
+    const { data: stocks, error } = await query;
+
+    if (error || !stocks || stocks.length === 0) {
+      // Fallback to static registry
+      let filtered = IDX_STOCK_UNIVERSE;
+      if (sector) {
+        filtered = filtered.filter((s) => s.sector === sector);
+      }
+      if (search) {
+        const term = search.toUpperCase();
+        filtered = filtered.filter((s) => s.ticker.includes(term) || s.name.toUpperCase().includes(term));
+      }
+      return NextResponse.json(filtered.map((s, idx) => ({
+        id: idx + 1,
+        ticker: s.ticker,
+        name: s.name,
+        sector: s.sector
+      })));
+    }
+
+    // Attach latest scores to each stock
+    const result = await Promise.all(
+      stocks.map(async (stock) => {
+        const { data: score } = await supabase
+          .from("stock_scores")
+          .select("opportunity_score, classification, confidence_score")
+          .eq("stock_id", stock.id)
+          .order("date", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        return {
+          id: stock.id,
+          ticker: stock.ticker,
+          name: stock.name,
+          sector: stock.sector,
+          market_cap: stock.market_cap,
+          latest_score: score || null
+        };
+      })
+    );
+
+    return NextResponse.json(result);
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
