@@ -1,0 +1,622 @@
+import yahooFinance from "../yahoo";
+import { supabase } from "../supabase";
+import { MarketScannerAgent, ScanResult } from "./scanner";
+import { TechnicalAnalystAgent } from "./technical";
+import { FlowAnalystAgent } from "./flow";
+import { RiskAnalystAgent } from "./risk";
+import { FundamentalAnalystAgent } from "./fundamental";
+import { NewsAnalystAgent } from "./news";
+import { SentimentAnalystAgent } from "./sentiment";
+import { IntegratedAnalystAgent } from "./committee";
+import { EMA } from "technicalindicators";
+import { BandarlogiAnalystAgent } from "./bandar";
+import { fetchLocalNews } from "../local_news";
+import { fetchForeignFlow } from "./flow";
+import { fetchIDXForeignFlow, getTickerForeignSignal, ForeignFlowData } from "../idx_scraper";
+import { SectorRotationAgent, SectorData } from "./sector";
+import { SocialScraperAgent } from "./social_scraper";
+
+export interface PipelineResult {
+  ticker: string;
+  name: string;
+  sector: string;
+  scores: {
+    opportunity: number;
+    confidence: number;
+    technical: number;
+    flow: number;
+    news: number;
+    fundamental: number;
+    risk: number;
+  };
+  classification: string;
+  ai_summary: string;
+  bull_case: string[];
+  bear_case: string[];
+  raw_data: any;
+}
+
+export class AgentPipeline {
+  private scanner         = new MarketScannerAgent();
+  private techAnalyst     = new TechnicalAnalystAgent();
+  private flowAnalyst     = new FlowAnalystAgent();
+  private riskAnalyst     = new RiskAnalystAgent();
+  private fundAnalyst     = new FundamentalAnalystAgent();
+  private newsAnalyst     = new NewsAnalystAgent();
+  private integratedAnalyst = new IntegratedAnalystAgent();
+  private bandarAnalyst    = new BandarlogiAnalystAgent();
+  private sentimentAnalyst = new SentimentAnalystAgent();
+  private sectorAgent      = new SectorRotationAgent();
+  private socialScraper    = new SocialScraperAgent();
+
+  // -------------------------------------------------------------------------
+  // Step 1: run all MATH analysts for a single candidate (0 LLM tokens)
+  // -------------------------------------------------------------------------
+  private async computeMathScores(
+    scan: ScanResult,
+    weights: Record<string, number>,
+    m_score: number,
+    sectorScores: Record<string, { momentum_score: number; rotation_phase: string; rs_vs_ihsg_1m: number }>,
+    idxForeignFlow: ForeignFlowData | null,
+    ihsg1wReturn?: number,
+    ihsg1mReturn?: number,
+    isMarketBreadthWeak?: boolean
+  ) {
+    const { ticker, name, prices, highs, lows, volumes } = scan;
+
+    const [quoteSummary, searchResults, localNews, socialPosts] = await Promise.all([
+      yahooFinance.quoteSummary(ticker, {
+        modules: ["financialData", "earnings", "defaultKeyStatistics", "cashflowStatementHistory", "incomeStatementHistory"]
+      }).catch(() => null),
+      yahooFinance.search(ticker).catch(() => null),
+      fetchLocalNews(ticker, name).catch(() => []),
+      this.socialScraper.scrape(ticker, name).catch(() => [])
+    ]);
+
+    // Use real IDX foreign flow data (fetched once per pipeline run)
+    let foreignFlow: { signal: "BUY" | "SELL" | "NEUTRAL" | "UNKNOWN"; net_buy: number | null } = { signal: "UNKNOWN", net_buy: null };
+    if (idxForeignFlow) {
+      const idxFlow = getTickerForeignSignal(idxForeignFlow, ticker);
+      if (idxFlow.signal !== "UNKNOWN") {
+        foreignFlow = {
+          net_buy: idxFlow.net_buy,
+          signal: idxFlow.signal,
+        };
+      }
+    }
+
+    // Fallback to Yahoo Finance proxy if IDX signal is unknown
+    if (foreignFlow.signal === "UNKNOWN") {
+      try {
+        const avgDailyValue = prices.slice(-20).reduce((sum, p, i) => sum + p * volumes[i], 0) / Math.min(20, prices.length);
+        const yFlow = await fetchForeignFlow(ticker, avgDailyValue);
+        foreignFlow = {
+          net_buy: yFlow.net_buy,
+          signal: yFlow.signal,
+        };
+      } catch (err) {
+        console.warn(`[Pipeline] Yahoo flow fallback failed for ${ticker}:`, err);
+      }
+    }
+
+    const newsArticles = searchResults?.news || [];
+    const formattedNews = newsArticles.map((art: any) => ({
+      title: art.title,
+      summary: art.publisher || "",
+      publisher: art.publisher || "Yahoo",
+      url: art.link
+    }));
+
+    // Merge Yahoo Finance news + local news + real social scraping (Stockbit/Telegram/Google News)
+    const socialArticles = this.socialScraper.toArticles(socialPosts);
+    const combinedNews = [...localNews, ...formattedNews, ...socialArticles];
+
+    if (socialPosts.length > 0) {
+      console.log(`[Pipeline] Social scraping: ${socialPosts.length} posts for ${ticker} (${[...new Set(socialPosts.map(p => p.source))].join(", ")})`);
+    }
+
+    const fundInfo = {
+      pe_ratio:   quoteSummary?.defaultKeyStatistics?.trailingPE,
+      pb_ratio:   quoteSummary?.defaultKeyStatistics?.priceToBook,
+      market_cap: quoteSummary?.financialData?.marketCap
+    };
+
+    const financials = {
+      revenueGrowth:  quoteSummary?.financialData?.revenueGrowth,
+      earningsGrowth: quoteSummary?.earnings?.earningsChart?.quarterly?.[0]?.growth,
+      returnOnEquity: quoteSummary?.defaultKeyStatistics?.returnOnEquity,
+      debtToEquity:   quoteSummary?.financialData?.debtToEquity,
+      cfo:            quoteSummary?.cashflowStatementHistory?.cashflowStatements?.[0]?.operatingCashflow?.raw ?? null,
+      netIncome:      quoteSummary?.incomeStatementHistory?.incomeStatementHistory?.[0]?.netIncome?.raw ?? null
+    };
+
+    // All math — 0 LLM calls
+    const techResult   = this.techAnalyst.analyze(ticker, prices, highs, lows, volumes, ihsg1wReturn, ihsg1mReturn);
+    const flowResult   = this.flowAnalyst.analyze(
+      ticker, prices, highs, lows, volumes,
+      foreignFlow.net_buy,
+      foreignFlow.signal as any
+    );
+    const bandarResult = this.bandarAnalyst.analyze(ticker, prices, highs, lows, volumes, foreignFlow.signal as any);
+    const riskResult   = this.riskAnalyst.analyze(ticker, prices, highs, lows, volumes);
+    const fundResult      = await this.fundAnalyst.analyze(ticker, name, fundInfo, financials, { skipLLM: true });
+    const newsResult      = await this.newsAnalyst.analyze(ticker, name, combinedNews, { skipLLM: true });
+    const sentimentResult = this.sentimentAnalyst.analyze(ticker, combinedNews);
+
+    const t_score    = techResult.score  ?? 50;
+    const f_score    = Math.round(((flowResult.score ?? 50) * 0.65 + bandarResult.score * 0.35) * 10) / 10;
+    const n_score    = newsResult.score  ?? 50;
+    const fund_score = fundResult.score  ?? 50;
+    const r_score    = riskResult.score  ?? 50;
+
+    // ── New default weights: Technical 30%, Flow 30%, Fundamental 15%, News 15%, Market 10%
+    let opp_score =
+      t_score    * (weights.technical    ?? 0.30) +
+      f_score    * (weights.flow         ?? 0.30) +
+      n_score    * (weights.news         ?? 0.15) +
+      fund_score * (weights.fundamental  ?? 0.15) +
+      m_score    * (weights.market       ?? 0.10);
+
+    // ── Sentiment hype modifier: +5 on BULLISH_HYPE, -5 on BEARISH_HYPE ──────
+    if (sentimentResult.label === "BULLISH_HYPE")  opp_score += 5;
+    else if (sentimentResult.label === "BEARISH_HYPE") opp_score -= 5;
+    else if (sentimentResult.label === "BULLISH")   opp_score += 2;
+    else if (sentimentResult.label === "BEARISH")   opp_score -= 2;
+
+    // ── Liquidity grade bonus — more liquid stocks get slight priority ──────
+    const liqGrade = scan.liquidity_grade ?? "C";
+    if (liqGrade === "A") opp_score += 4;
+    else if (liqGrade === "B") opp_score += 2;
+
+    // ── Sector Rotation RS-weighted adjustment (replaces primitive ±8) ──────
+    if (scan.sector && sectorScores[scan.sector]) {
+      const sd = sectorScores[scan.sector];
+      // Scale: LEADING +6 to +12, IMPROVING +2 to +6, WEAKENING -2 to -6, LAGGING -6 to -12
+      const rsStrength = Math.min(Math.abs(sd.rs_vs_ihsg_1m) / 3, 1); // 0-1 based on RS magnitude
+      if (sd.rotation_phase === "LEADING")   opp_score += 6 + rsStrength * 6;
+      else if (sd.rotation_phase === "IMPROVING") opp_score += 2 + rsStrength * 4;
+      else if (sd.rotation_phase === "WEAKENING") opp_score -= 2 + rsStrength * 4;
+      else if (sd.rotation_phase === "LAGGING")   opp_score -= 6 + rsStrength * 6;
+    }
+
+    const opportunity_score = Math.max(0, Math.min(100, opp_score));
+
+    // ── Classification — now considers ADX trend strength ──────────────────
+    const trendStrength = (techResult.indicators as any).trend_strength ?? "WEAK";
+    const isTrendStrong = trendStrength === "STRONG" || trendStrength === "MODERATE";
+    const foreignBull   = foreignFlow.signal === "BUY";
+    const foreignBear   = foreignFlow.signal === "SELL";
+
+    let classification = "AVOID";
+    if (opportunity_score < 38 || r_score > 72) {
+      classification = "AVOID";
+    } else if (f_score >= 65 && t_score >= 55 && r_score < 65 && (foreignBull || !foreignBear)) {
+      classification = "INTRADAY";
+    } else if (t_score >= 62 && f_score >= 55 && isTrendStrong) {
+      classification = "SWING";
+    } else if (fund_score >= 65 && r_score < 52 && (liqGrade === "A" || liqGrade === "B")) {
+      classification = "LONGTERM";
+    } else if (opportunity_score >= 55) {
+      // Tiebreak: assign by dominant score
+      const max_s = Math.max(t_score, fund_score, f_score);
+      if (max_s === f_score && f_score > 55)      classification = "INTRADAY";
+      else if (max_s === t_score && t_score > 55) classification = "SWING";
+      else if (fund_score > 55)                   classification = "LONGTERM";
+    }
+
+    // Demote SWING & INTRADAY signals if market breadth is weak
+    if (isMarketBreadthWeak && (classification === "SWING" || classification === "INTRADAY")) {
+      if (opportunity_score < 80) {
+        classification = "NEUTRAL"; // Demote due to weak market breadth
+      }
+    }
+
+    // ── Intraday hourly confirmation ────────────────────────────────────────
+    if (classification === "INTRADAY") {
+      const isHourlyConfirmed = await this.verifyIntradayHourly(ticker);
+      if (!isHourlyConfirmed) {
+        classification = (t_score >= 62 && f_score >= 55 && isTrendStrong) ? "SWING" : "AVOID";
+      }
+    }
+
+    // ── Confidence: lower when analyst scores diverge ──────────────────────
+    const std       = (Math.abs(t_score - f_score) + Math.abs(f_score - fund_score)) / 2;
+    const confidence = Math.max(10, Math.min(100, 100 - r_score * 0.4 - std * 0.3));
+
+    // Calculate ATR-based Target Price and Stop Loss
+    const latestPrice = prices[prices.length - 1];
+    const atr = techResult.indicators.atr ?? 0;
+    const targetPrice = atr > 0 ? Math.round(latestPrice + 2.0 * atr) : null;
+    const stopLoss = atr > 0 ? Math.round(latestPrice - 1.5 * atr) : null;
+
+    return {
+      ticker, name, sector: scan.sector,
+      scores: {
+        opportunity: opportunity_score,
+        confidence,
+        technical:   t_score,
+        flow:        f_score,
+        news:        n_score,
+        fundamental: fund_score,
+        risk:        r_score
+      },
+      classification,
+      newsTitles:  combinedNews.slice(0, 2).map((a: any) => a.title),
+      fundMetrics: fundResult.metrics,
+      raw_data: {
+        technical: {
+          ...techResult.indicators,
+          price:        latestPrice,
+          high:         highs[highs.length - 1],
+          low:          lows[lows.length - 1],
+          volume:       volumes[volumes.length - 1],
+          target_price: targetPrice,
+          stop_loss:    stopLoss,
+        },
+        fundamental: { ...fundResult.metrics },
+        flow: {
+          ...flowResult.metrics,
+          bandar_score:   bandarResult.score,
+          bandar_status:  bandarResult.status,
+          bandar_summary: bandarResult.summary,
+          is_simulated:   bandarResult.is_simulated,
+          broker_summary: bandarResult.metrics,
+          foreign_net_buy: foreignFlow.net_buy,
+          foreign_signal:  foreignFlow.signal
+        },
+        risk: riskResult.metrics,
+        news: { articles: newsResult.articles },
+        sentiment: {
+          score:          sentimentResult.score,
+          label:          sentimentResult.label,
+          hype_score:     sentimentResult.hype_score,
+          momentum_score: sentimentResult.momentum_score,
+          signals:        sentimentResult.signals,
+          article_count:  sentimentResult.article_count
+        }
+      }
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Main pipeline — ONE batch LLM call for all top candidates
+  // -------------------------------------------------------------------------
+  async runPipeline(
+    weights: Record<string, number> = { technical: 0.30, flow: 0.30, news: 0.15, fundamental: 0.15, market: 0.10 },
+    progressCallback?: (pct: number, msg: string) => Promise<void> | void
+  ): Promise<PipelineResult[]> {
+
+    if (progressCallback) await progressCallback(0, "Scanning market universe...");
+
+    // Step 1: math scanner (no LLM)
+    const candidates = await this.scanner.scanAllStocks(progressCallback);
+    const runCount   = Math.min(candidates.length, 10); // top 10 — more diversity across classifications
+
+    // Step 1.4: Fetch sector rotation data ONCE (RS-weighted, replaces primitive sector boost)
+    let sectorScores: Record<string, { momentum_score: number; rotation_phase: string; rs_vs_ihsg_1m: number }> = {};
+    try {
+      if (progressCallback) await progressCallback(78, "Analysing sector rotation...");
+      const sectorResult = await this.sectorAgent.analyze();
+      sectorResult.sectors.forEach((s: SectorData) => {
+        sectorScores[s.sector] = {
+          momentum_score:  s.momentum_score,
+          rotation_phase:  s.rotation_phase,
+          rs_vs_ihsg_1m:   s.rs_vs_ihsg_1m
+        };
+      });
+      const top = sectorResult.sectors[0];
+      const bot = sectorResult.sectors[sectorResult.sectors.length - 1];
+      console.log(`[Pipeline] Sector Rotation — Leading: ${sectorResult.leading_sectors.join(", ")} | Cycle: ${sectorResult.cycle_phase}`);
+      console.log(`[Pipeline] Top sector: ${top?.sector} (${top?.rotation_phase}) | Worst: ${bot?.sector} (${bot?.rotation_phase})`);
+    } catch (err) {
+      console.warn("[Pipeline] Sector rotation fetch failed, continuing without:", err);
+    }
+
+    if (progressCallback) await progressCallback(80, `Computing scores for top ${runCount} candidates...`);
+
+    // Step 1.5: calculate dynamic IHSG regime score and returns
+    let m_score = 60;
+    let ihsg1wReturn = 0;
+    let ihsg1mReturn = 0;
+    try {
+      const today = new Date();
+      const startDate = new Date();
+      startDate.setDate(startDate.getDate() - 300); // 300 days of history
+      const history = await yahooFinance.historical("^JKSE", {
+        period1: startDate.toISOString().split("T")[0],
+        period2: today.toISOString().split("T")[0],
+        interval: "1d"
+      });
+      if (history && history.length >= 50) {
+        const prices = history.map((h: any) => h.close).filter((v: any): v is number => typeof v === "number");
+        const latestPrice = prices[prices.length - 1];
+        const ema20Arr = EMA.calculate({ values: prices, period: 20 });
+        const ema50Arr = EMA.calculate({ values: prices, period: 50 });
+        const ema20 = ema20Arr[ema20Arr.length - 1] ?? latestPrice;
+        const ema50 = ema50Arr[ema50Arr.length - 1] ?? latestPrice;
+
+        if (latestPrice > ema20 && ema20 > ema50) {
+          m_score = 85; // Bullish
+        } else if (latestPrice < ema20 && ema20 < ema50) {
+          m_score = 25; // Bearish
+        } else {
+          m_score = 55; // Sideways
+        }
+
+        // Calculate returns for relative strength
+        if (prices.length >= 21) {
+          ihsg1wReturn = (prices[prices.length - 1] - prices[prices.length - 6]) / prices[prices.length - 6];
+          ihsg1mReturn = (prices[prices.length - 1] - prices[prices.length - 21]) / prices[prices.length - 21];
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to fetch IHSG dynamically in pipeline, falling back to 60:", err);
+    }
+
+    // Step 1.6: Calculate Market Breadth (percentage of stocks above their 20-day EMA)
+    let marketBreadthRatio = 0.5; // default 50%
+    if (candidates.length > 0) {
+      let stocksAboveEMA = 0;
+      candidates.forEach((c) => {
+        if (c.prices.length >= 20) {
+          const ema20Arr = EMA.calculate({ values: c.prices, period: 20 });
+          const ema20 = ema20Arr[ema20Arr.length - 1] ?? c.current_price;
+          if (c.current_price > ema20) {
+            stocksAboveEMA++;
+          }
+        }
+      });
+      marketBreadthRatio = stocksAboveEMA / candidates.length;
+    }
+    const isMarketBreadthWeak = marketBreadthRatio < 0.35;
+    
+    // Adjust m_score dynamically based on breadth
+    if (isMarketBreadthWeak) {
+      m_score = Math.max(10, m_score - 25); // Drag down market score
+    } else if (marketBreadthRatio > 0.65) {
+      m_score = Math.min(100, m_score + 15); // Boost market score
+    }
+
+    console.log(`[Pipeline] Market breadth: ${(marketBreadthRatio * 100).toFixed(1)}% (m_score: ${m_score}, weak: ${isMarketBreadthWeak})`);
+
+    // Step 1.7: fetch real IDX foreign flow ONCE for all candidates
+    let idxForeignFlow: ForeignFlowData | null = null;
+    try {
+      if (progressCallback) await progressCallback(82, "Fetching IDX foreign flow data...");
+      idxForeignFlow = await fetchIDXForeignFlow();
+      if (idxForeignFlow.entries.length > 0) {
+        console.log(`[Pipeline] IDX foreign flow loaded: ${idxForeignFlow.entries.length} stocks`);
+      } else {
+        console.warn("[Pipeline] IDX foreign flow returned empty — using Yahoo Finance proxy fallback");
+        idxForeignFlow = null;
+      }
+    } catch (err) {
+      console.warn("[Pipeline] IDX foreign flow fetch failed, continuing without:", err);
+      idxForeignFlow = null;
+    }
+
+    // Step 2: math analysts for each candidate in parallel (no LLM)
+    const mathResults = await Promise.all(
+      candidates.slice(0, runCount).map((scan) =>
+        this.computeMathScores(
+          scan,
+          weights,
+          m_score,
+          sectorScores,
+          idxForeignFlow,
+          ihsg1wReturn,
+          ihsg1mReturn,
+          isMarketBreadthWeak
+        ).catch((err) => {
+          console.error(`Math scores failed for ${scan.ticker}:`, err);
+          return null;
+        })
+      )
+    );
+    const valid = mathResults.filter(Boolean) as Awaited<ReturnType<typeof this.computeMathScores>>[];
+
+    if (valid.length === 0) {
+      if (progressCallback) await progressCallback(100, "No valid candidates found.");
+      return [];
+    }
+
+    // Step 3: ONE batch LLM call for all valid candidates
+    if (progressCallback) await progressCallback(90, `AI analysis: ${valid.length} saham dalam 1 request...`);
+
+    const batchInputs = valid.map((v) => ({
+      ticker:         v.ticker,
+      name:           v.name,
+      scores:         v.scores,
+      metrics:        v.fundMetrics,
+      newsTitles:     v.newsTitles,
+      classification: v.classification
+    }));
+
+    const aiOutputs = await this.integratedAnalyst.analyzeBatch(batchInputs);
+
+    // Step 4: Merge math + AI results and persist
+    const results: PipelineResult[] = [];
+    for (let i = 0; i < valid.length; i++) {
+      const v  = valid[i];
+      const ai = aiOutputs[i];
+
+      const result: PipelineResult = {
+        ticker:         v.ticker,
+        name:           v.name,
+        sector:         v.sector,
+        scores:         v.scores,
+        classification: v.classification,
+        ai_summary:     ai.committee_summary,
+        bull_case:      ai.bull_case,
+        bear_case:      ai.bear_case,
+        raw_data: {
+          ...v.raw_data,
+          fundamental: {
+            ...v.raw_data.fundamental,
+            summary: ai.fundamental_summary
+          },
+          news: {
+            articles: v.raw_data.news.articles,
+            summary:  ai.news_summary
+          }
+        }
+      };
+
+      results.push(result);
+      await this.saveScoreToSupabase(result);
+    }
+
+    // Step 5: Log recommendations to accuracy tracker (non-blocking)
+    this.logAccuracyAsync(results).catch((err) =>
+      console.warn("Accuracy logging failed (non-critical):", err)
+    );
+
+    if (progressCallback) await progressCallback(100, "AI analysis complete. Results saved.");
+    return results;
+  }
+
+  // -------------------------------------------------------------------------
+  // Log non-AVOID results to scan_accuracy for win-rate tracking
+  // -------------------------------------------------------------------------
+  private async logAccuracyAsync(results: PipelineResult[]): Promise<void> {
+    const today = new Date().toISOString().split("T")[0];
+    const toLog = results
+      .filter((r) => r.classification !== "AVOID" && r.classification !== "NEUTRAL")
+      .map((r) => ({
+        ticker:              r.ticker,
+        classification:      r.classification,
+        entry_price:         r.raw_data?.flow?.avg_daily_value
+          ? (r.raw_data.flow.avg_daily_value / 1_000_000 > 0 ? null : null) // price not directly stored
+          : null,
+        opportunity_score:   r.scores.opportunity,
+        recommendation_date: today,
+      }));
+
+    if (toLog.length > 0) {
+      await supabase
+        .from("scan_accuracy")
+        .upsert(toLog, { onConflict: "ticker,recommendation_date" });
+    }
+
+    // Fetch current prices for today's entries and update entry_price
+    for (const r of results.filter((r) => r.classification !== "AVOID" && r.classification !== "NEUTRAL")) {
+      try {
+        const q = await yahooFinance.quoteSummary(r.ticker, { modules: ["price"] }).catch(() => null);
+        const price = q?.price?.regularMarketPrice ?? null;
+        if (price) {
+          await supabase
+            .from("scan_accuracy")
+            .update({ entry_price: price })
+            .eq("ticker", r.ticker)
+            .eq("recommendation_date", today);
+        }
+      } catch (_) {}
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Persist to Supabase
+  // -------------------------------------------------------------------------
+  async saveScoreToSupabase(res: PipelineResult) {
+    try {
+      const today = new Date().toISOString().split("T")[0];
+
+      const { data: stockData, error: stockErr } = await supabase
+        .from("stocks")
+        .upsert({ ticker: res.ticker, name: res.name, sector: res.sector }, { onConflict: "ticker" })
+        .select("id")
+        .single();
+
+      if (stockErr || !stockData) {
+        console.error("Supabase upsert stock failed:", stockErr);
+        return;
+      }
+
+      const { error: scoreErr } = await supabase
+        .from("stock_scores")
+        .upsert({
+          stock_id:          stockData.id,
+          date:              today,
+          opportunity_score: res.scores.opportunity,
+          confidence_score:  res.scores.confidence,
+          technical_score:   res.scores.technical,
+          flow_score:        res.scores.flow,
+          news_score:        res.scores.news,
+          fundamental_score: res.scores.fundamental,
+          risk_score:        res.scores.risk,
+          classification:    res.classification,
+          ai_summary:        res.ai_summary,
+          bull_case:         res.bull_case.join("\n"),
+          bear_case:         res.bear_case.join("\n"),
+          technical_data:    res.raw_data.technical,
+          fundamental_data:  res.raw_data.fundamental,
+          flow_data:         res.raw_data.flow,
+          risk_data:         res.raw_data.risk,
+          news_data:         { articles: res.raw_data.news },
+          sentiment_data:    res.raw_data.sentiment ?? null
+        }, { onConflict: "stock_id,date" });
+
+      if (scoreErr) console.error("Supabase upsert score failed:", scoreErr);
+
+      const { error: priceErr } = await supabase
+        .from("stock_prices")
+        .upsert({
+          stock_id: stockData.id,
+          date:     today,
+          close:    res.raw_data.technical.price,
+          high:     res.raw_data.technical.high,
+          low:      res.raw_data.technical.low,
+          volume:   res.raw_data.technical.volume
+        }, { onConflict: "stock_id,date" });
+
+      if (priceErr) console.error("Supabase upsert price failed:", priceErr);
+
+    } catch (err) {
+      console.error(`Supabase persistence failed for ${res.ticker}:`, err);
+    }
+  }
+
+  private async verifyIntradayHourly(ticker: string): Promise<boolean> {
+    try {
+      const today = new Date();
+      const threeDaysAgo = new Date();
+      threeDaysAgo.setDate(today.getDate() - 3);
+
+      const chart1h = await yahooFinance.chart(ticker, {
+        period1: Math.floor(threeDaysAgo.getTime() / 1000),
+        period2: Math.floor(today.getTime() / 1000),
+        interval: "1h"
+      });
+
+      if (!chart1h || !chart1h.quotes || chart1h.quotes.length < 5) {
+        return true; // Fallback to true if no data
+      }
+
+      const hQuotes = chart1h.quotes.filter((q: any) => q.close !== undefined && q.volume !== undefined);
+      if (hQuotes.length < 5) return true;
+
+      const hPrices = hQuotes.map((q: any) => q.close);
+      const hVolumes = hQuotes.map((q: any) => q.volume);
+      const latestHClose = hPrices[hPrices.length - 1];
+      const latestHVolume = hVolumes[hVolumes.length - 1];
+
+      // Volume surge: last hour volume > 1.5x average of previous 5 hours
+      const prev5Volumes = hVolumes.slice(-6, -1);
+      const avgHVolume = prev5Volumes.reduce((a: number, b: number) => a + b, 0) / (prev5Volumes.length || 1);
+      const volumeSurge = avgHVolume > 0 ? latestHVolume > avgHVolume * 1.5 : false;
+
+      // Price momentum: price above 8-period hourly simple moving average
+      const prev8Prices = hPrices.slice(-8);
+      const avgHPrice = prev8Prices.reduce((a: number, b: number) => a + b, 0) / (prev8Prices.length || 1);
+      const priceMomentum = latestHClose > avgHPrice;
+
+      return volumeSurge || priceMomentum;
+    } catch (err) {
+      console.warn(`Failed to verify intraday hourly chart for ${ticker}:`, err);
+      return true; // Safe fallback
+    }
+  }
+}
+
+export const pipeline = new AgentPipeline();
+export default pipeline;
