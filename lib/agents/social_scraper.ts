@@ -3,10 +3,14 @@
  * ------------------
  * Scrapes real public social sentiment for IDX stocks from:
  *  1. Stockbit public symbol pages (Google-indexed content)
- *  2. Telegram public channels (t.me/s/ preview)
+ *  2. Telegram public channel (sahamindo — most active IDX channel)
  *  3. Google News RSS Indonesia (finance keywords)
  *
- * Returns enriched article list for NLP scoring by SentimentAnalystAgent.
+ * ✅ OPTIMIZED:
+ *  - Telegram: 1 channel only (was 3 serial + 300ms delay each)
+ *  - All scrapers run fully in parallel
+ *  - Timeouts reduced: 8s → 4s, 6s → 3s
+ *  - Overall hard cap: 5 seconds (Promise.race with timeout)
  */
 
 export interface SocialPost {
@@ -17,14 +21,8 @@ export interface SocialPost {
   timestamp?: string;
 }
 
-// ── Public Telegram channels covering IDX stocks ────────────────────────────
-const TELEGRAM_CHANNELS = [
-  "sahamindo",
-  "saham_bursaefek",
-  "idxstock",
-  "bursaefekindo",
-  "sahamprofit",
-];
+// ── Only the most active IDX Telegram channel ────────────────────────────────
+const TELEGRAM_CHANNEL = "sahamindo";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -55,26 +53,23 @@ function extractBetween(text: string, start: string, end: string): string[] {
   return results;
 }
 
-// ── Stockbit public page scraper ─────────────────────────────────────────────
-// Uses Google's cache/index of stockbit discussion pages
+// ── Stockbit via Google News RSS ──────────────────────────────────────────────
 async function scrapeStockbit(ticker: string): Promise<SocialPost[]> {
   const bare   = ticker.replace(".JK", "").toUpperCase();
   const posts: SocialPost[] = [];
 
   try {
-    // Google News RSS search targeting stockbit.com indexed content
-    const query = encodeURIComponent(`${bare} site:stockbit.com OR "${bare}" saham`);
+    const query  = encodeURIComponent(`${bare} site:stockbit.com OR "${bare}" saham`);
     const rssUrl = `https://news.google.com/rss/search?q=${query}&hl=id&gl=ID&ceid=ID:id`;
 
     const res = await fetch(rssUrl, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; StockBot/1.0)" },
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(4000) // ✅ 8s → 4s
     });
 
     if (!res.ok) return posts;
     const xml = await res.text();
 
-    // Extract items from RSS
     const items = extractBetween(xml, "<item>", "</item>");
     for (const item of items.slice(0, 5)) {
       const title   = stripHtml(extractBetween(item, "<title>", "</title>")[0] ?? "");
@@ -91,56 +86,44 @@ async function scrapeStockbit(ticker: string): Promise<SocialPost[]> {
         timestamp: pubDate
       });
     }
-  } catch (err) {
+  } catch {
     // Silent fail
   }
 
   return posts;
 }
 
-// ── Telegram public channel scraper ─────────────────────────────────────────
+// ── Telegram: single most-active channel ─────────────────────────────────────
 async function scrapeTelegram(ticker: string): Promise<SocialPost[]> {
   const bare  = ticker.replace(".JK", "").toUpperCase();
   const posts: SocialPost[] = [];
 
-  for (const channel of TELEGRAM_CHANNELS.slice(0, 3)) {
-    try {
-      const url = `https://t.me/s/${channel}`;
-      const res = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; StockBot/1.0)" },
-        signal: AbortSignal.timeout(6000)
+  try {
+    const url = `https://t.me/s/${TELEGRAM_CHANNEL}`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; StockBot/1.0)" },
+      signal: AbortSignal.timeout(3000) // ✅ 6s → 3s
+    });
+
+    if (!res.ok) return posts;
+    const html = await res.text();
+
+    const messages = extractBetween(html, "tgme_widget_message_text", "</div>");
+    for (const raw of messages.slice(0, 30)) {
+      const cleaned = stripHtml(raw.replace(/^[^>]+>/, ""));
+      if (!cleaned || !cleaned.toUpperCase().includes(bare)) continue;
+
+      posts.push({
+        source:  "telegram",
+        title:   cleaned.slice(0, 100),
+        summary: cleaned.slice(0, 200),
+        url
       });
 
-      if (!res.ok) continue;
-      const html = await res.text();
-
-      // Extract message texts
-      const messages = extractBetween(html, "tgme_widget_message_text", "</div>");
-      for (const raw of messages.slice(0, 20)) {
-        // Remove the class attribute prefix and HTML tags
-        const cleaned = stripHtml(raw.replace(/^[^>]+>/, ""));
-        if (!cleaned) continue;
-
-        // Only keep messages mentioning this ticker
-        if (!cleaned.toUpperCase().includes(bare)) continue;
-
-        posts.push({
-          source:  "telegram",
-          title:   cleaned.slice(0, 100),
-          summary: cleaned.slice(0, 200),
-          url:     url
-        });
-
-        if (posts.length >= 5) break;
-      }
-
       if (posts.length >= 5) break;
-
-      // Small delay between channels
-      await new Promise((r) => setTimeout(r, 300));
-    } catch {
-      continue;
     }
+  } catch {
+    // Silent fail
   }
 
   return posts;
@@ -156,7 +139,7 @@ async function scrapeGoogleNewsID(ticker: string, name: string): Promise<SocialP
     const rssUrl = `https://news.google.com/rss/search?q=${query}&hl=id&gl=ID&ceid=ID:id`;
     const res    = await fetch(rssUrl, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; StockBot/1.0)" },
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(4000) // ✅ 8s → 4s
     });
 
     if (!res.ok) return posts;
@@ -185,23 +168,37 @@ async function scrapeGoogleNewsID(ticker: string, name: string): Promise<SocialP
   return posts;
 }
 
+// ── Timeout wrapper — hard cap for entire scrape operation ────────────────────
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))
+  ]);
+}
+
 // ── Main Agent ───────────────────────────────────────────────────────────────
 export class SocialScraperAgent {
   /**
    * Scrape all public social sources for a ticker.
-   * Returns combined array of posts for NLP scoring.
+   * ✅ All scrapers run in parallel, hard cap 5 seconds total.
    */
   async scrape(ticker: string, name: string): Promise<SocialPost[]> {
-    // Run all scrapers in parallel
-    const [stockbitPosts, telegramPosts, googlePosts] = await Promise.all([
-      scrapeStockbit(ticker).catch(() => [] as SocialPost[]),
-      scrapeTelegram(ticker).catch(() => [] as SocialPost[]),
-      scrapeGoogleNewsID(ticker, name).catch(() => [] as SocialPost[])
-    ]);
+    // ✅ Run all scrapers in parallel with a 5s hard cap
+    const scraped = await withTimeout(
+      Promise.all([
+        scrapeStockbit(ticker).catch(() => [] as SocialPost[]),
+        scrapeTelegram(ticker).catch(() => [] as SocialPost[]),
+        scrapeGoogleNewsID(ticker, name).catch(() => [] as SocialPost[])
+      ]),
+      5000,
+      [[], [], []] as SocialPost[][]
+    );
 
-    const all = [...stockbitPosts, ...telegramPosts, ...googlePosts];
+    const all = Array.isArray(scraped[0])
+      ? [...(scraped[0] as SocialPost[]), ...(scraped[1] as SocialPost[]), ...(scraped[2] as SocialPost[])]
+      : [];
 
-    // Tag sources and deduplicate by title
+    // Deduplicate by title prefix
     const seen  = new Set<string>();
     const deduped: SocialPost[] = [];
     for (const p of all) {
@@ -218,10 +215,12 @@ export class SocialScraperAgent {
   /**
    * Convert SocialPost[] to the article format expected by SentimentAnalystAgent
    */
-  toArticles(posts: SocialPost[]): { title: string; summary: string; publisher: string }[] {
+  toArticles(posts: SocialPost[]): { title: string; summary: string; publisher: string; url?: string; source?: string }[] {
     return posts.map((p) => ({
       title:     p.title,
       summary:   p.summary,
+      url:       p.url,
+      source:    p.source,
       publisher: p.source === "stockbit"    ? "Stockbit"    :
                  p.source === "telegram"    ? "Telegram"    :
                  p.source === "google_news" ? "Google News" : "Yahoo"

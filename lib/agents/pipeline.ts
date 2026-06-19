@@ -64,14 +64,35 @@ export class AgentPipeline {
   ) {
     const { ticker, name, prices, highs, lows, volumes } = scan;
 
-    const [quoteSummary, searchResults, localNews, socialPosts] = await Promise.all([
+    const cleanTicker      = ticker.replace(".JK", "").toUpperCase();
+    const cleanCompanyName = name.replace(/(Persero)|(Tbk)|\./gi, "").trim();
+    const nameWords        = cleanCompanyName.split(" ").filter(w => w.length > 2);
+
+    // ✅ Step 1: Run Yahoo + local news in parallel (fast, no Telegram yet)
+    const [quoteSummary, searchResults, localNews] = await Promise.all([
       yahooFinance.quoteSummary(ticker, {
         modules: ["financialData", "earnings", "defaultKeyStatistics", "cashflowStatementHistory", "incomeStatementHistory"]
       }).catch(() => null),
       yahooFinance.search(ticker).catch(() => null),
       fetchLocalNews(ticker, name).catch(() => []),
-      this.socialScraper.scrape(ticker, name).catch(() => [])
     ]);
+
+    // Check how many relevant Yahoo articles we already have
+    const yahooArticles = (searchResults?.news || []).filter((art: any) => {
+      const t = (art.title || "").toLowerCase();
+      return t.includes(cleanTicker.toLowerCase()) ||
+             nameWords.some(w => t.includes(w.toLowerCase()));
+    });
+
+    // ✅ Optimisasi #3: skip social scraping jika sudah ada cukup berita dari Yahoo + local
+    const existingCount = (localNews?.length ?? 0) + yahooArticles.length;
+    let socialPosts: any[] = [];
+    if (existingCount < 3) {
+      // Only hit Telegram/Stockbit/Google News if we're short on articles
+      socialPosts = await this.socialScraper.scrape(ticker, name).catch(() => []);
+    } else {
+      console.log(`[Pipeline] ⚡ Skipped social scraping for ${ticker} (${existingCount} articles already)`);
+    }
 
     // Use real IDX foreign flow data (fetched once per pipeline run)
     let foreignFlow: { signal: "BUY" | "SELL" | "NEUTRAL" | "UNKNOWN"; net_buy: number | null } = { signal: "UNKNOWN", net_buy: null };
@@ -99,31 +120,20 @@ export class AgentPipeline {
       }
     }
 
-    const cleanTicker = ticker.replace(".JK", "").toUpperCase();
-    const cleanCompanyName = name.replace(/(Persero)|(Tbk)|\./gi, "").trim();
-    const nameWords = cleanCompanyName.split(" ").filter(w => w.length > 2);
-
-    const newsArticles = (searchResults?.news || []).filter((art: any) => {
-      const titleLower = (art.title || "").toLowerCase();
-      const mentionsTicker = titleLower.includes(cleanTicker.toLowerCase());
-      const mentionsCompany = nameWords.some(word => titleLower.includes(word.toLowerCase()));
-      return mentionsTicker || mentionsCompany;
-    });
-
-    const formattedNews = newsArticles.map((art: any) => ({
-      title: art.title,
-      summary: art.publisher || "",
+    const formattedNews = yahooArticles.map((art: any) => ({
+      title:     art.title,
+      summary:   art.publisher || "",
       publisher: art.publisher || "Yahoo",
-      url: art.link
+      source:    "yahoo",
+      url:       art.link
     }));
 
-    // Merge Yahoo Finance news + local news + real social scraping (Stockbit/Telegram/Google News)
+    // Merge: local news + social (Stockbit/Telegram/Google News) + Yahoo
     const socialArticles = this.socialScraper.toArticles(socialPosts);
-    // Prioritize highly targeted local & social articles first, then append Yahoo search results
-    const combinedNews = [...localNews, ...socialArticles, ...formattedNews];
+    const combinedNews   = [...localNews, ...socialArticles, ...formattedNews];
 
     if (socialPosts.length > 0) {
-      console.log(`[Pipeline] Social scraping: ${socialPosts.length} posts for ${ticker} (${[...new Set(socialPosts.map(p => p.source))].join(", ")})`);
+      console.log(`[Pipeline] Social scraping: ${socialPosts.length} posts for ${ticker} (${[...new Set(socialPosts.map((p: any) => p.source))].join(", ")})`);
     }
 
     const fundInfo = {

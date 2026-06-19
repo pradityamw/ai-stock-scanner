@@ -4,8 +4,7 @@
  * Mengambil data foreign net buy/sell dari internal API IDX website.
  * Tidak perlu download/upload manual — semua otomatis.
  *
- * Endpoint yang digunakan adalah internal AJAX endpoint milik idx.co.id
- * yang dipakai oleh halaman statistik mereka sendiri.
+ * ✅ OPTIMIZED: In-memory cache 1 jam — fetch sekali, reuse sampai expired.
  */
 
 const IDX_HEADERS = {
@@ -35,11 +34,29 @@ export interface ForeignFlowData {
 }
 
 // ---------------------------------------------------------------------------
+// ✅ Optimisasi #1: In-memory cache — TTL 1 jam (3_600_000 ms)
+// ---------------------------------------------------------------------------
+const CACHE_TTL_MS = 3_600_000; // 1 jam
+let _flowCache: ForeignFlowData | null = null;
+let _flowCacheAt = 0;
+
+function getCached(): ForeignFlowData | null {
+  if (_flowCache && Date.now() - _flowCacheAt < CACHE_TTL_MS) {
+    return _flowCache;
+  }
+  return null;
+}
+
+function setCache(data: ForeignFlowData): void {
+  _flowCache = data;
+  _flowCacheAt = Date.now();
+}
+
+// ---------------------------------------------------------------------------
 // Strategy 1: IDX Primary API (internal AJAX used by idx.co.id website)
 // ---------------------------------------------------------------------------
 async function fetchFromIDXPrimary(dateStr: string): Promise<ForeignFlowEntry[] | null> {
   try {
-    // This is the internal API endpoint used by idx.co.id statistics pages
     const url = `https://www.idx.co.id/primary/TradingSummary/GetForeignSummaryByDate?language=id-id&start=0&length=9999&date=${dateStr}`;
     
     const res = await fetch(url, {
@@ -50,7 +67,6 @@ async function fetchFromIDXPrimary(dateStr: string): Promise<ForeignFlowEntry[] 
     if (!res.ok) return null;
     const json = await res.json();
 
-    // IDX API returns { data: [...], recordsTotal: N }
     const rows = json?.data || json?.Data || [];
     if (!Array.isArray(rows) || rows.length === 0) return null;
 
@@ -91,7 +107,6 @@ async function fetchFromIDXSnapshot(): Promise<ForeignFlowEntry[] | null> {
     const rows = json?.data || json?.Data || [];
     if (!Array.isArray(rows) || rows.length === 0) return null;
 
-    // Filter only entries that have foreign flow data
     const withForeign = rows.filter((r: any) =>
       r.ForeignBuy != null || r.foreignBuy != null
     );
@@ -156,16 +171,23 @@ async function fetchFromIDXListedCompany(): Promise<ForeignFlowEntry[] | null> {
 }
 
 // ---------------------------------------------------------------------------
-// Main export — tries all strategies in order
+// Main export — tries all strategies in order, with 1-hour cache
 // ---------------------------------------------------------------------------
 export async function fetchIDXForeignFlow(dateStr?: string): Promise<ForeignFlowData> {
+  // ✅ Return cached result if still fresh (< 1 jam)
+  const cached = getCached();
+  if (cached) {
+    const ageMin = Math.round((Date.now() - _flowCacheAt) / 60000);
+    console.log(`[IDX Scraper] ✅ Cache hit — foreign flow data (${ageMin}m old, ${cached.entries.length} entries)`);
+    return cached;
+  }
+
   const today = dateStr || new Date().toISOString().split("T")[0];
 
-  // Try strategies in order
   let entries: ForeignFlowEntry[] | null = null;
   let activeDate = today;
 
-  // Strategy 1: IDX Primary API with up to 5 days lookback for weekend/holiday robustness
+  // Strategy 1: IDX Primary API with up to 5 days lookback
   const baseDate = dateStr ? new Date(dateStr) : new Date();
   for (let i = 0; i < 5; i++) {
     const checkDate = new Date(baseDate.getTime());
@@ -181,7 +203,7 @@ export async function fetchIDXForeignFlow(dateStr?: string): Promise<ForeignFlow
     }
   }
 
-  // Fallback to snapshot strategies if lookback failed
+  // Fallback to snapshot strategies
   if (!entries || entries.length === 0) {
     entries = await fetchFromIDXSnapshot();
     if (entries && entries.length > 0) {
@@ -195,9 +217,8 @@ export async function fetchIDXForeignFlow(dateStr?: string): Promise<ForeignFlow
     }
   }
 
-  // If all fail, return empty result
   if (!entries || entries.length === 0) {
-    return {
+    const empty: ForeignFlowData = {
       date: today,
       entries: [],
       top_buyers: [],
@@ -205,15 +226,17 @@ export async function fetchIDXForeignFlow(dateStr?: string): Promise<ForeignFlow
       total_net: 0,
       fetched_at: new Date().toISOString(),
     };
+    // Cache empty too (avoids hammering IDX when market is closed)
+    setCache(empty);
+    return empty;
   }
 
-  // Sort by net flow
-  const sorted = [...entries].sort((a, b) => b.foreign_net - a.foreign_net);
+  const sorted      = [...entries].sort((a, b) => b.foreign_net - a.foreign_net);
   const top_buyers  = sorted.slice(0, 10);
   const top_sellers = sorted.slice(-10).reverse();
   const total_net   = entries.reduce((sum, e) => sum + e.foreign_net, 0);
 
-  return {
+  const result: ForeignFlowData = {
     date: activeDate,
     entries,
     top_buyers,
@@ -221,6 +244,11 @@ export async function fetchIDXForeignFlow(dateStr?: string): Promise<ForeignFlow
     total_net,
     fetched_at: new Date().toISOString(),
   };
+
+  // ✅ Store in cache
+  setCache(result);
+  console.log(`[IDX Scraper] ✅ Cached ${entries.length} foreign flow entries for 1 hour`);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
