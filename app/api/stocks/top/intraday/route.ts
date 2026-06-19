@@ -3,7 +3,10 @@ import { supabase } from "@/lib/supabase";
 
 export async function GET() {
   try {
-    const today = new Date().toISOString().split("T")[0];
+    // Ambil 7 hari ke belakang supaya tetap muncul meski scanner jalan kemarin
+    const since = new Date();
+    since.setDate(since.getDate() - 7);
+    const sinceStr = since.toISOString().split("T")[0];
 
     const { data: scores, error } = await supabase
       .from("stock_scores")
@@ -22,7 +25,7 @@ export async function GET() {
         )
       `)
       .eq("classification", "INTRADAY")
-      .eq("date", today)
+      .gte("date", sinceStr)
       .order("opportunity_score", { ascending: false })
       .limit(10);
 
@@ -32,7 +35,7 @@ export async function GET() {
     }
 
     if (!scores || scores.length === 0) {
-      return NextResponse.json([]);  // Return empty — no mock data
+      return NextResponse.json([]);
     }
 
     const formatted = scores.map((item: any) => ({

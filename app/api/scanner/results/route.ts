@@ -12,6 +12,10 @@ let scanState = {
 
 export async function GET() {
   try {
+    const since = new Date();
+    since.setDate(since.getDate() - 7);
+    const sinceStr = since.toISOString().split("T")[0];
+
     const { data: latestScores } = await supabase
       .from("stock_scores")
       .select(`
@@ -31,6 +35,7 @@ export async function GET() {
         fundamental_data,
         stocks ( ticker, name, sector )
       `)
+      .gte("date", sinceStr)
       .order("opportunity_score", { ascending: false })
       .limit(20);
 

@@ -22,7 +22,7 @@ export function SectorHeatmap({ sectors }: SectorHeatmapProps) {
     setExpandedStock(null);
     try {
       const encodedSector = encodeURIComponent(sectorName);
-      const res = await fetch(`/api/market/sectors/${encodedSector}/stocks`);
+      const res = await fetch(`/api/market/sectors/${encodedSector}`);
       if (!res.ok) throw new Error("Failed to fetch sector stocks");
       const data = await res.json();
       setStocks(data || []);

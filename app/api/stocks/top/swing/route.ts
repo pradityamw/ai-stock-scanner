@@ -3,7 +3,9 @@ import { supabase } from "@/lib/supabase";
 
 export async function GET() {
   try {
-    const today = new Date().toISOString().split("T")[0];
+    const since = new Date();
+    since.setDate(since.getDate() - 7);
+    const sinceStr = since.toISOString().split("T")[0];
 
     const { data: scores, error } = await supabase
       .from("stock_scores")
@@ -22,7 +24,7 @@ export async function GET() {
         )
       `)
       .eq("classification", "SWING")
-      .eq("date", today)
+      .gte("date", sinceStr)
       .order("opportunity_score", { ascending: false })
       .limit(10);
 
