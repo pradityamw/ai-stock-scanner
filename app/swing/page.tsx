@@ -5,7 +5,7 @@ import useSWR from "swr";
 import { api } from "@/lib/api";
 import { getScoreColor } from "@/lib/utils";
 import Link from "next/link";
-import { RefreshCw, TrendingUp, PlayCircle, ChevronDown, ChevronUp } from "lucide-react";
+import { RefreshCw, TrendingUp, PlayCircle, ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 
 export default function SwingPage() {
   const { data: stocks, mutate, isValidating } = useSWR(
@@ -186,25 +186,42 @@ export default function SwingPage() {
                               )}
 
                               {activeTab === "news" && (
-                                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
                                   {stock.news_data?.articles && stock.news_data.articles.length > 0 ? (
-                                    stock.news_data.articles.slice(0, 4).map((art: any, index: number) => (
-                                      <a
-                                        key={index}
-                                        href={art.url || "#"}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="block p-3 bg-white/[0.01] hover:bg-white/[0.03] border border-white/[0.04] rounded-xl transition-all space-y-1"
-                                      >
-                                        <div className="flex items-center justify-between gap-3 text-[9px]">
-                                          <span className="font-semibold text-indigo-400 uppercase tracking-wider">{art.publisher || "News Source"}</span>
-                                        </div>
-                                        <div className="text-[11px] font-bold text-slate-300 leading-snug hover:text-indigo-300 transition-all">
-                                          {art.title}
-                                        </div>
-                                      </a>
-                                    ))
+                                    stock.news_data.articles.slice(0, 5).map((art: any, index: number) => {
+                                      const getSentimentColor = (sent: string) => {
+                                        if (sent === "BULLISH") return "text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
+                                        if (sent === "BEARISH") return "text-rose-400 bg-rose-500/10 border-rose-500/20";
+                                        return "text-slate-400 bg-white/[0.04] border-white/[0.06]";
+                                      };
+                                      const sourceLabel = art.source || art.publisher || "News";
+                                      return (
+                                        <a
+                                          key={index}
+                                          href={art.url || "#"}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          className="block p-3 bg-white/[0.01] hover:bg-white/[0.03] border border-white/[0.04] rounded-xl transition-all space-y-1.5"
+                                        >
+                                          <div className="flex items-center justify-between gap-3 text-[9px]">
+                                            <span className="font-semibold text-indigo-400 uppercase tracking-wider">{sourceLabel}</span>
+                                            {art.sentiment && (
+                                              <span className={`px-1.5 py-0.5 rounded border uppercase text-[8px] font-black ${getSentimentColor(art.sentiment)}`}>
+                                                {art.sentiment}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="text-[11px] font-bold text-slate-300 leading-snug hover:text-indigo-300 transition-all flex items-start gap-1">
+                                            {art.title}
+                                            {art.url && <ExternalLink size={9} className="inline-block shrink-0 mt-0.5 text-slate-500" />}
+                                          </div>
+                                          {art.summary && (
+                                            <div className="text-[10px] text-slate-500 leading-relaxed line-clamp-2">{art.summary}</div>
+                                          )}
+                                        </a>
+                                      );
+                                    })
                                   ) : (
                                     <div className="text-center py-6 text-slate-600 text-[10px] font-mono">
                                       Belum ada berita terbaru untuk saham ini hari ini.
