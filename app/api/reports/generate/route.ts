@@ -5,6 +5,10 @@ import { generateDailyReport } from "@/lib/reports";
  * POST /api/reports/generate?report_type=PRE_MARKET
  * Generate a new daily report using the latest scan data and send Telegram alerts
  */
+export async function GET(request: Request) {
+  return POST(request);
+}
+
 export async function POST(request: Request) {
   try {
     const { searchParams } = new URL(request.url);

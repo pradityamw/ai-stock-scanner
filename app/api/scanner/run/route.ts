@@ -2,12 +2,18 @@ import { NextResponse } from "next/server";
 import { pipeline } from "@/lib/agents/pipeline";
 import { supabase } from "@/lib/supabase";
 
+export async function GET(request: Request) {
+  return POST(request);
+}
+
 export async function POST(request: Request) {
   try {
     let weights = { flow: 0.35, technical: 0.25, news: 0.20, fundamental: 0.10, market: 0.10 };
     try {
-      const body = await request.json();
-      if (body) weights = { ...weights, ...body };
+      if (request.method === "POST") {
+        const body = await request.json();
+        if (body) weights = { ...weights, ...body };
+      }
     } catch {
       // Body empty, use defaults
     }

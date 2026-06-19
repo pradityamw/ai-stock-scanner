@@ -14,6 +14,10 @@ import {
  * Ambil top picks dari stock_scores hari ini.
  * Bisa dipanggil via cron job atau manual dari dashboard.
  */
+export async function GET(request: Request) {
+  return POST(request);
+}
+
 export async function POST(request: Request) {
   try {
     const today = new Date().toISOString().split("T")[0];
