@@ -19,7 +19,8 @@ import {
   CalendarDays,
   PieChart,
   LogOut,
-  Loader2
+  Loader2,
+  Cpu
 } from "lucide-react";
 
 
@@ -63,6 +64,7 @@ export function Sidebar({ className }: SidebarProps) {
     { name: "Daily Reports",       href: "/reports",   icon: FileText },
     { name: "Historical Backtest", href: "/backtest",  icon: LineChart },
     { name: "Accuracy Tracker",    href: "/accuracy",  icon: BarChart2 },
+    { name: "Learning Center",     href: "/learning",  icon: Cpu },
     { name: "Settings & Weights",  href: "/settings",  icon: Settings },
   ];
 

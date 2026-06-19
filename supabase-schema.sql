@@ -162,4 +162,57 @@ CREATE INDEX IF NOT EXISTS idx_stock_prices_stock_id ON stock_prices(stock_id);
 CREATE INDEX IF NOT EXISTS idx_stock_prices_date ON stock_prices(date DESC);
 CREATE INDEX IF NOT EXISTS idx_watchlist_items_watchlist_id ON watchlist_items(watchlist_id);
 
+-- ---- Recommendation History Table --------------------------
+CREATE TABLE IF NOT EXISTS recommendation_history (
+  id                      BIGSERIAL PRIMARY KEY,
+  scan_date               DATE NOT NULL,
+  ticker                  TEXT NOT NULL,
+  company_name            TEXT,
+  close_price             NUMERIC(18, 4) NOT NULL,
+  opportunity_score       NUMERIC(5, 2) DEFAULT 0,
+  technical_score         NUMERIC(5, 2) DEFAULT 0,
+  flow_score              NUMERIC(5, 2) DEFAULT 0,
+  fundamental_score       NUMERIC(5, 2) DEFAULT 0,
+  risk_score              NUMERIC(5, 2) DEFAULT 0,
+  news_score              NUMERIC(5, 2) DEFAULT 0,
+  market_score            NUMERIC(5, 2) DEFAULT 0,
+  relative_strength_score NUMERIC(5, 2) DEFAULT 0,
+  entry_timing_score      NUMERIC(5, 2) DEFAULT 0,
+  conviction_score        NUMERIC(5, 2) DEFAULT 0,
+  foreign_flow            TEXT,
+  liquidity_grade         TEXT,
+  sector                  TEXT,
+  recommendation          TEXT NOT NULL, -- INTRADAY | SWING | LONGTERM | NEUTRAL
+  tp                      NUMERIC(18, 4),
+  sl                      NUMERIC(18, 4),
+  atr                     NUMERIC(18, 4),
+  ai_summary              TEXT,
+  
+  -- Outcomes (Updated automatically after market close)
+  return_1d               NUMERIC(18, 4),
+  return_3d               NUMERIC(18, 4),
+  return_5d               NUMERIC(18, 4),
+  return_10d              NUMERIC(18, 4),
+  return_20d              NUMERIC(18, 4),
+  max_gain                NUMERIC(18, 4),
+  max_drawdown            NUMERIC(18, 4),
+  tp_reached              BOOLEAN DEFAULT FALSE,
+  sl_reached              BOOLEAN DEFAULT FALSE,
+  holding_days            INTEGER,
+  prediction_result       TEXT DEFAULT 'NEUTRAL', -- SUCCESS | FAILED | NEUTRAL
+  success_probability     NUMERIC(5, 2) DEFAULT 0,
+  
+  created_at              TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(scan_date, ticker)
+);
+
+ALTER TABLE recommendation_history ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Allow service role full access to recommendation_history" ON recommendation_history FOR ALL USING (TRUE);
+
+-- Indexes for performance
+CREATE INDEX IF NOT EXISTS idx_rec_history_scan_date ON recommendation_history(scan_date DESC);
+CREATE INDEX IF NOT EXISTS idx_rec_history_ticker ON recommendation_history(ticker);
+CREATE INDEX IF NOT EXISTS idx_rec_history_recommendation ON recommendation_history(recommendation);
+CREATE INDEX IF NOT EXISTS idx_rec_history_prediction ON recommendation_history(prediction_result);
+
 -- Done! ✅

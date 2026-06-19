@@ -28,6 +28,7 @@ export interface PipelineResult {
     news: number;
     fundamental: number;
     risk: number;
+    market: number;
   };
   classification: string;
   ai_summary: string;
@@ -259,7 +260,8 @@ export class AgentPipeline {
         flow:        f_score,
         news:        n_score,
         fundamental: fund_score,
-        risk:        r_score
+        risk:        r_score,
+        market:      m_score,
       },
       classification,
       newsTitles:  combinedNews.slice(0, 2).map((a: any) => a.title),
@@ -273,6 +275,7 @@ export class AgentPipeline {
           volume:       volumes[volumes.length - 1],
           target_price: targetPrice,
           stop_loss:    stopLoss,
+          liquidity_grade: scan.liquidity_grade ?? "C",
         },
         fundamental: { ...fundResult.metrics },
         flow: {
@@ -488,9 +491,12 @@ export class AgentPipeline {
       await this.saveScoreToSupabase(result);
     }
 
-    // Step 5: Log recommendations to accuracy tracker (non-blocking)
+    // Step 5: Log recommendations to accuracy tracker & recommendation history (non-blocking)
     this.logAccuracyAsync(results).catch((err) =>
       console.warn("Accuracy logging failed (non-critical):", err)
+    );
+    this.logRecommendationHistoryAsync(results).catch((err) =>
+      console.warn("Recommendation history logging failed (non-critical):", err)
     );
 
     if (progressCallback) await progressCallback(100, "AI analysis complete. Results saved.");
@@ -533,6 +539,56 @@ export class AgentPipeline {
             .eq("recommendation_date", today);
         }
       } catch (_) {}
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Log non-AVOID results to recommendation_history
+  // -------------------------------------------------------------------------
+  private async logRecommendationHistoryAsync(results: PipelineResult[]): Promise<void> {
+    try {
+      const today = new Date().toISOString().split("T")[0];
+      const toLog = results
+        .filter((r) => r.classification !== "AVOID")
+        .map((r) => {
+          const tech = r.raw_data?.technical || {};
+          const flow = r.raw_data?.flow || {};
+          
+          return {
+            scan_date:               today,
+            ticker:                  r.ticker,
+            company_name:            r.name,
+            close_price:             tech.price || 0,
+            opportunity_score:       r.scores.opportunity,
+            technical_score:         r.scores.technical,
+            flow_score:              r.scores.flow,
+            fundamental_score:       r.scores.fundamental,
+            risk_score:              r.scores.risk,
+            news_score:              r.scores.news,
+            market_score:            r.scores.market,
+            relative_strength_score: Math.round((tech.relative_strength_1m || 0) * 100 * 100) / 100, // as percentage
+            entry_timing_score:      tech.entry_timing_score || 50,
+            conviction_score:        r.scores.confidence,
+            foreign_flow:            flow.foreign_signal || "NEUTRAL",
+            liquidity_grade:         tech.liquidity_grade || "C",
+            sector:                  r.sector || "Unknown",
+            recommendation:          r.classification,
+            tp:                      tech.target_price || null,
+            sl:                      tech.stop_loss || null,
+            atr:                     tech.atr || null,
+            ai_summary:              r.ai_summary || ""
+          };
+        });
+
+      if (toLog.length > 0) {
+        const { error } = await supabase
+          .from("recommendation_history")
+          .upsert(toLog, { onConflict: "scan_date,ticker" });
+        if (error) throw error;
+        console.log(`[Pipeline] Successfully logged ${toLog.length} recommendations to history.`);
+      }
+    } catch (err) {
+      console.warn("Failed to log to recommendation_history:", err);
     }
   }
 
