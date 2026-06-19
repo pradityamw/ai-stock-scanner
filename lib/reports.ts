@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { sendTelegramNotification } from "./telegram";
+import { sendTelegramNotification, formatStockAlert } from "./telegram";
 
 // ---------------------------------------------------------------------------
 // Rule-based market summary builder — 0 LLM tokens
@@ -56,7 +56,22 @@ async function fetchLatestScores(date: string): Promise<any[]> {
   // Step 1: Get stock_scores for date
   const { data: scores, error } = await supabase
     .from("stock_scores")
-    .select("stock_id, opportunity_score, confidence_score, classification, ai_summary, date")
+    .select(`
+      stock_id,
+      opportunity_score,
+      confidence_score,
+      technical_score,
+      flow_score,
+      fundamental_score,
+      news_score,
+      classification,
+      ai_summary,
+      bull_case,
+      bear_case,
+      technical_data,
+      risk_data,
+      date
+    `)
     .eq("date", date);
 
   if (error || !scores || scores.length === 0) return [];
@@ -80,8 +95,16 @@ async function fetchLatestScores(date: string): Promise<any[]> {
       sector: stock.sector || "Unknown",
       opportunity_score: sc.opportunity_score,
       confidence_score: sc.confidence_score,
+      technical_score: sc.technical_score,
+      flow_score: sc.flow_score,
+      fundamental_score: sc.fundamental_score,
+      news_score: sc.news_score,
       classification: sc.classification,
       ai_summary: sc.ai_summary,
+      bull_case: sc.bull_case,
+      bear_case: sc.bear_case,
+      technical_data: sc.technical_data,
+      risk_data: sc.risk_data,
     };
   }).filter((s: any) => s.ticker !== "UNKNOWN");
 }
@@ -119,7 +142,15 @@ export async function generateDailyReport(reportType: "PRE_MARKET" | "POST_MARKE
       sector: item.sector,
       opportunity_score: item.opportunity_score,
       confidence_score: item.confidence_score,
+      technical_score: item.technical_score,
+      flow_score: item.flow_score,
+      fundamental_score: item.fundamental_score,
+      news_score: item.news_score,
       summary: item.ai_summary,
+      bull_case: item.bull_case,
+      bear_case: item.bear_case,
+      technical_data: item.technical_data,
+      risk_data: item.risk_data,
     };
 
     if (item.classification === "INTRADAY") intraday.push(data);
@@ -194,15 +225,24 @@ export async function generateDailyReport(reportType: "PRE_MARKET" | "POST_MARKE
   if (reportType === "PRE_MARKET") {
     telegramText =
       `<b>🏹 AI STOCK HUNTER INDONESIA PRO</b>\n` +
-      `<i>Laporan Pra-Pembukaan (08:00 WIB) - ${today}</i>\n\n` +
+      `<i>Laporan Pra-Pembukaan (08:30 WIB) - ${today}</i>\n\n` +
       `📝 <b>Sentimen AI:</b>\n<i>${market_summary}</i>\n\n` +
       (noData ? `⚠️ <i>Belum ada data scan hari ini. Jalankan scan terlebih dahulu.</i>` :
         `🔥 <b>TOP INTRADAY:</b>\n` +
-        (topIntraday.length > 0 ? topIntraday.map(st => `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b>`).join("\n") : "Tidak ada kandidat") + "\n\n" +
+        (topIntraday.length > 0 ? topIntraday.map(st => 
+          `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b> (T:${st.technical_score} F:${st.flow_score} Fd:${st.fundamental_score} N:${st.news_score})\n` +
+          `  💡 <i>AI: ${st.summary ? st.summary.slice(0, 150) + (st.summary.length > 150 ? "..." : "") : "N/A"}</i>`
+        ).join("\n\n") : "Tidak ada kandidat") + "\n\n" +
         `📈 <b>TOP SWING:</b>\n` +
-        (topSwing.length > 0 ? topSwing.map(st => `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b>`).join("\n") : "Tidak ada kandidat") + "\n\n" +
+        (topSwing.length > 0 ? topSwing.map(st => 
+          `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b> (T:${st.technical_score} F:${st.flow_score} Fd:${st.fundamental_score} N:${st.news_score})\n` +
+          `  💡 <i>AI: ${st.summary ? st.summary.slice(0, 150) + (st.summary.length > 150 ? "..." : "") : "N/A"}</i>`
+        ).join("\n\n") : "Tidak ada kandidat") + "\n\n" +
         `💎 <b>TOP LONG-TERM:</b>\n` +
-        (topLongterm.length > 0 ? topLongterm.map(st => `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b>`).join("\n") : "Tidak ada kandidat")
+        (topLongterm.length > 0 ? topLongterm.map(st => 
+          `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b> (T:${st.technical_score} F:${st.flow_score} Fd:${st.fundamental_score} N:${st.news_score})\n` +
+          `  💡 <i>AI: ${st.summary ? st.summary.slice(0, 150) + (st.summary.length > 150 ? "..." : "") : "N/A"}</i>`
+        ).join("\n\n") : "Tidak ada kandidat")
       ) +
       `\n\n<i>Riset mandiri disarankan. Salam Cuan! 🚀</i>`;
   } else {
@@ -211,7 +251,10 @@ export async function generateDailyReport(reportType: "PRE_MARKET" | "POST_MARKE
       `<i>Laporan Penutupan Pasar (16:30 WIB) - ${today}</i>\n\n` +
       (topBest.length > 0
         ? `🌟 <b>PELUANG TERBAIK HARI INI:</b>\n` +
-          topBest.map(st => `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b> (${st.classification})`).join("\n")
+          topBest.map(st => 
+            `• <b>${st.ticker.replace(".JK", "")}</b> - Skor: <b>${st.opportunity_score.toFixed(0)}</b> (${st.classification}) (T:${st.technical_score} F:${st.flow_score} Fd:${st.fundamental_score} N:${st.news_score})\n` +
+            `  💡 <i>AI: ${st.summary ? st.summary.slice(0, 150) + (st.summary.length > 150 ? "..." : "") : "N/A"}</i>`
+          ).join("\n\n")
         : `⚠️ <i>Belum ada kandidat dengan skor ≥70 hari ini.</i>`
       ) +
       `\n\n<i>Sampai jumpa di perdagangan esok hari! 🚀</i>`;
@@ -225,6 +268,35 @@ export async function generateDailyReport(reportType: "PRE_MARKET" | "POST_MARKE
       .eq("id", savedReport.id);
   }
 
+  // Kirim kartu detail terpisah untuk top 3 peluang terbaik agar pengguna tahu analisis mendalamnya
+  if (sent && topBest.length > 0) {
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+    for (const stock of topBest.slice(0, 3)) {
+      const cardData = {
+        ticker:              stock.ticker,
+        name:                stock.name,
+        sector:              stock.sector,
+        opportunity_score:   Math.round(stock.opportunity_score),
+        classification:      stock.classification,
+        technical_score:     Math.round(stock.technical_score || 0),
+        flow_score:          Math.round(stock.flow_score || 0),
+        fundamental_score:   Math.round(stock.fundamental_score || 0),
+        news_score:          Math.round(stock.news_score || 0),
+        ai_summary:          stock.summary,
+        bull_case:           stock.bull_case,
+        bear_case:           stock.bear_case,
+        price:               stock.technical_data?.price,
+        target_price:        stock.risk_data?.target_price,
+        stop_loss:           stock.risk_data?.stop_loss,
+        rr_ratio:            stock.risk_data?.rr_ratio,
+        entry_timing_score:  stock.technical_data?.entry_timing_score,
+        entry_timing_status: stock.technical_data?.entry_timing_status,
+      };
+      const cardText = formatStockAlert(cardData, appUrl);
+      await sendTelegramNotification(cardText);
+      await new Promise((r) => setTimeout(r, 500)); // Jeda agar tidak kena rate limit
+    }
+  }
   return reportContent;
 }
 
