@@ -5,7 +5,7 @@ import useSWR from "swr";
 import { api } from "@/lib/api";
 import { getScoreColor } from "@/lib/utils";
 import Link from "next/link";
-import { RefreshCw, Zap, PlayCircle } from "lucide-react";
+import { RefreshCw, Zap, PlayCircle, ChevronDown, ChevronUp } from "lucide-react";
 
 export default function IntradayPage() {
   const { data: stocks, error, mutate, isValidating } = useSWR(
@@ -13,6 +13,21 @@ export default function IntradayPage() {
     () => api.getTopIntraday(),
     { refreshInterval: 60000 }
   );
+
+  const [expandedStock, setExpandedStock] = React.useState<string | null>(null);
+  const [activeTabs, setActiveTabs] = React.useState<Record<string, "fundamentals" | "news">>({});
+
+  const toggleExpand = (ticker: string) => {
+    setExpandedStock(expandedStock === ticker ? null : ticker);
+    if (!activeTabs[ticker]) {
+      setActiveTabs((prev) => ({ ...prev, [ticker]: "fundamentals" }));
+    }
+  };
+
+  const setStockTab = (ticker: string, tab: "fundamentals" | "news", e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActiveTabs((prev) => ({ ...prev, [ticker]: tab }));
+  };
 
   const isEmpty = !isValidating && (!stocks || stocks.length === 0);
   const isLoading = isValidating && !stocks;
@@ -81,44 +96,138 @@ export default function IntradayPage() {
                   <th className="p-4 text-right">Tech Score</th>
                   <th className="p-4 text-right">Risk Score</th>
                   <th className="p-4">AI Summary</th>
+                  <th className="p-4 w-10"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.04] text-xs">
                 {stocks!.map((stock) => {
                   const isLowRisk = stock.risk_score < 40;
+                  const isExpanded = expandedStock === stock.ticker;
+                  const activeTab = activeTabs[stock.ticker] || "fundamentals";
+
                   return (
-                    <tr
-                      key={stock.ticker}
-                      className="hover:bg-white/[0.02] transition-colors cursor-pointer"
-                    >
-                      <td className="p-4 font-mono font-bold text-indigo-400 tracking-wider">
-                        <Link href={`/stocks/${stock.ticker.replace(".JK", "")}`}>
-                          {stock.ticker.replace(".JK", "")}
-                        </Link>
-                      </td>
-                      <td className="p-4 text-slate-300 font-medium">{stock.name}</td>
-                      <td className="p-4 text-slate-400 font-medium">{stock.sector}</td>
-                      <td className="p-4 text-right font-mono font-bold">
-                        <span className={`px-2 py-0.5 rounded-md border ${getScoreColor(stock.opportunity_score)}`}>
-                          {stock.opportunity_score.toFixed(1)}
-                        </span>
-                      </td>
-                      <td className="p-4 text-right font-mono font-bold text-slate-300">
-                        {stock.confidence_score.toFixed(1)}%
-                      </td>
-                      <td className="p-4 text-right font-mono text-indigo-400 font-bold">
-                        {stock.flow_score.toFixed(1)}
-                      </td>
-                      <td className="p-4 text-right font-mono text-emerald-400 font-bold">
-                        {stock.technical_score.toFixed(1)}
-                      </td>
-                      <td className={`p-4 text-right font-mono font-bold ${isLowRisk ? "text-emerald-400" : "text-rose-400"}`}>
-                        {stock.risk_score.toFixed(1)}
-                      </td>
-                      <td className="p-4 text-slate-400 max-w-xs truncate italic">
-                        &ldquo;{stock.ai_summary}&rdquo;
-                      </td>
-                    </tr>
+                    <React.Fragment key={stock.ticker}>
+                      <tr
+                        onClick={() => toggleExpand(stock.ticker)}
+                        className={`hover:bg-white/[0.02] transition-colors cursor-pointer ${isExpanded ? "bg-white/[0.01]" : ""}`}
+                      >
+                        <td className="p-4 font-mono font-bold text-indigo-400 tracking-wider" onClick={(e) => e.stopPropagation()}>
+                          <Link href={`/stocks/${stock.ticker.replace(".JK", "")}`}>
+                            {stock.ticker.replace(".JK", "")}
+                          </Link>
+                        </td>
+                        <td className="p-4 text-slate-300 font-medium">{stock.name}</td>
+                        <td className="p-4 text-slate-400 font-medium">{stock.sector}</td>
+                        <td className="p-4 text-right font-mono font-bold">
+                          <span className={`px-2 py-0.5 rounded-md border ${getScoreColor(stock.opportunity_score)}`}>
+                            {stock.opportunity_score.toFixed(1)}
+                          </span>
+                        </td>
+                        <td className="p-4 text-right font-mono font-bold text-slate-300">
+                          {stock.confidence_score.toFixed(1)}%
+                        </td>
+                        <td className="p-4 text-right font-mono text-indigo-400 font-bold">
+                          {stock.flow_score.toFixed(1)}
+                        </td>
+                        <td className="p-4 text-right font-mono text-emerald-400 font-bold">
+                          {stock.technical_score.toFixed(1)}
+                        </td>
+                        <td className={`p-4 text-right font-mono font-bold ${isLowRisk ? "text-emerald-400" : "text-rose-400"}`}>
+                          {stock.risk_score.toFixed(1)}
+                        </td>
+                        <td className="p-4 text-slate-400 max-w-xs truncate italic">
+                          &ldquo;{stock.ai_summary}&rdquo;
+                        </td>
+                        <td className="p-4 text-slate-500 text-center">
+                          {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={10} className="p-5 bg-slate-950/40 border-b border-white/[0.04]">
+                            <div className="space-y-4 animate-in slide-in-from-top-2 duration-200">
+                              <div className="flex items-center gap-2 border-b border-white/[0.04] pb-2 text-[10px] font-bold">
+                                <button
+                                  onClick={(e) => setStockTab(stock.ticker, "fundamentals", e)}
+                                  className={`px-2.5 py-1 transition-all rounded ${
+                                    activeTab === "fundamentals"
+                                      ? "bg-indigo-500/10 text-indigo-400"
+                                      : "text-slate-500 hover:text-slate-300"
+                                  }`}
+                                >
+                                  Fundamentals
+                                </button>
+                                <button
+                                  onClick={(e) => setStockTab(stock.ticker, "news", e)}
+                                  className={`px-2.5 py-1 transition-all rounded ${
+                                    activeTab === "news"
+                                      ? "bg-indigo-500/10 text-indigo-400"
+                                      : "text-slate-500 hover:text-slate-300"
+                                  }`}
+                                >
+                                  Recent News
+                                </button>
+                              </div>
+
+                              {activeTab === "fundamentals" && (
+                                <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs font-mono">
+                                  {[
+                                    { label: "P/E Ratio", value: stock.fundamental_data?.pe_ratio !== undefined ? `${stock.fundamental_data.pe_ratio.toFixed(1)}x` : "–" },
+                                    { label: "P/B Ratio", value: stock.fundamental_data?.pb_ratio !== undefined ? `${stock.fundamental_data.pb_ratio.toFixed(2)}x` : "–" },
+                                    { label: "ROE", value: stock.fundamental_data?.roe !== undefined ? (typeof stock.fundamental_data.roe === "number" ? `${(stock.fundamental_data.roe * 100).toFixed(1)}%` : stock.fundamental_data.roe) : "–" },
+                                    { label: "DER (Debt)", value: stock.fundamental_data?.der !== undefined ? (typeof stock.fundamental_data.der === "number" ? `${stock.fundamental_data.der.toFixed(2)}x` : stock.fundamental_data.der) : "–" },
+                                    { label: "Fund. Score", value: stock.latest_score?.fundamental_score !== undefined ? `${Math.round(stock.latest_score.fundamental_score)}/100` : "–" },
+                                  ].map((m) => (
+                                    <div key={m.label} className="p-3 bg-white/[0.01] border border-white/[0.04] rounded-xl text-[10px]">
+                                      <div className="text-slate-500 font-semibold uppercase">{m.label}</div>
+                                      <div className="text-xs font-bold text-slate-200 mt-1 font-mono">{m.value}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {activeTab === "news" && (
+                                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                  {stock.news_data?.articles && stock.news_data.articles.length > 0 ? (
+                                    stock.news_data.articles.slice(0, 4).map((art: any, index: number) => (
+                                      <a
+                                        key={index}
+                                        href={art.url || "#"}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="block p-3 bg-white/[0.01] hover:bg-white/[0.03] border border-white/[0.04] rounded-xl transition-all space-y-1"
+                                      >
+                                        <div className="flex items-center justify-between gap-3 text-[9px]">
+                                          <span className="font-semibold text-indigo-400 uppercase tracking-wider">{art.publisher || "News Source"}</span>
+                                        </div>
+                                        <div className="text-[11px] font-bold text-slate-300 leading-snug hover:text-indigo-300 transition-all">
+                                          {art.title}
+                                        </div>
+                                      </a>
+                                    ))
+                                  ) : (
+                                    <div className="text-center py-6 text-slate-600 text-[10px] font-mono">
+                                      Belum ada berita terbaru untuk saham ini hari ini.
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="pt-2 text-right">
+                                <Link
+                                  href={`/stocks/${stock.ticker.replace(".JK", "")}`}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 border border-indigo-500/20 rounded-lg text-[10px] font-bold transition-all"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  Lihat Analisis Lengkap
+                                </Link>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

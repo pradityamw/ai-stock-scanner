@@ -12,11 +12,16 @@ export async function GET() {
       .select(`
         opportunity_score,
         confidence_score,
+        flow_score,
         fundamental_score,
         technical_score,
+        news_score,
         risk_score,
         ai_summary,
         date,
+        technical_data,
+        fundamental_data,
+        news_data,
         stocks (
           ticker,
           name,
@@ -37,18 +42,41 @@ export async function GET() {
       return NextResponse.json([]);
     }
 
-    const formatted = scores.map((item: any) => ({
-      ticker: item.stocks.ticker,
-      name: item.stocks.name,
-      sector: item.stocks.sector,
-      opportunity_score: item.opportunity_score,
-      confidence_score: item.confidence_score,
-      fundamental_score: item.fundamental_score,
-      technical_score: item.technical_score,
-      risk_score: item.risk_score,
-      ai_summary: item.ai_summary,
-      date: item.date
-    }));
+    const formatted = scores.map((item: any) => {
+      let newsData = item.news_data ?? { articles: [] };
+      if (newsData && newsData.articles && typeof newsData.articles === "object" && newsData.articles.articles) {
+        newsData = {
+          summary: newsData.articles.summary || "Analisis sentimen berita.",
+          articles: newsData.articles.articles || []
+        };
+      }
+
+      return {
+        ticker: item.stocks.ticker,
+        name: item.stocks.name,
+        sector: item.stocks.sector,
+        opportunity_score: item.opportunity_score,
+        confidence_score: item.confidence_score,
+        flow_score: item.flow_score ?? 50,
+        technical_score: item.technical_score,
+        risk_score: item.risk_score,
+        ai_summary: item.ai_summary,
+        date: item.date,
+        fundamental_data: item.fundamental_data ?? null,
+        news_data: newsData,
+        price: item.technical_data?.price ?? 0,
+        latest_score: {
+          opportunity_score: item.opportunity_score,
+          confidence_score: item.confidence_score,
+          technical_score: item.technical_score,
+          flow_score: item.flow_score ?? 50,
+          fundamental_score: item.fundamental_score ?? 50,
+          news_score: item.news_score ?? 50,
+          risk_score: item.risk_score,
+          classification: "LONGTERM"
+        }
+      };
+    });
 
     return NextResponse.json(formatted);
   } catch (err: any) {
