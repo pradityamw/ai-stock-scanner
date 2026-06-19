@@ -44,7 +44,7 @@ export async function GET(request: Request) {
       stocks.map(async (stock) => {
         const { data: score } = await supabase
           .from("stock_scores")
-          .select("opportunity_score, classification, confidence_score")
+          .select("opportunity_score, classification, confidence_score, technical_score, flow_score, fundamental_score, news_score, technical_data, fundamental_data, news_data")
           .eq("stock_id", stock.id)
           .order("date", { ascending: false })
           .limit(1)
@@ -56,7 +56,18 @@ export async function GET(request: Request) {
           name: stock.name,
           sector: stock.sector,
           market_cap: stock.market_cap,
-          latest_score: score || null
+          price: score?.technical_data?.price ?? 0,
+          fundamental_data: score?.fundamental_data ?? null,
+          news_data: score?.news_data ?? { articles: [] },
+          latest_score: score ? {
+            opportunity_score: score.opportunity_score,
+            classification: score.classification,
+            confidence_score: score.confidence_score,
+            technical_score: score.technical_score,
+            flow_score: score.flow_score,
+            fundamental_score: score.fundamental_score,
+            news_score: score.news_score
+          } : null
         };
       })
     );
