@@ -50,6 +50,14 @@ export async function GET(request: Request) {
           .limit(1)
           .maybeSingle();
 
+        let newsData = score?.news_data ?? { articles: [] };
+        if (newsData && newsData.articles && typeof newsData.articles === "object" && newsData.articles.articles) {
+          newsData = {
+            summary: newsData.articles.summary || "Analisis sentimen berita.",
+            articles: newsData.articles.articles || []
+          };
+        }
+
         return {
           id: stock.id,
           ticker: stock.ticker,
@@ -58,7 +66,7 @@ export async function GET(request: Request) {
           market_cap: stock.market_cap,
           price: score?.technical_data?.price ?? 0,
           fundamental_data: score?.fundamental_data ?? null,
-          news_data: score?.news_data ?? { articles: [] },
+          news_data: newsData,
           latest_score: score ? {
             opportunity_score: score.opportunity_score,
             classification: score.classification,

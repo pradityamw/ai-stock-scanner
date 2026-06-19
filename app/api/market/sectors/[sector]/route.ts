@@ -77,6 +77,14 @@ export async function GET(
       const db = dbStockMap[u.ticker];
       const score = db ? scoreMap[db.id] : null;
 
+      let newsData = score?.news_data ?? { articles: [] };
+      if (newsData && newsData.articles && typeof newsData.articles === "object" && newsData.articles.articles) {
+        newsData = {
+          summary: newsData.articles.summary || "Analisis sentimen berita.",
+          articles: newsData.articles.articles || []
+        };
+      }
+
       return {
         ticker: u.ticker,
         name: u.name,
@@ -84,7 +92,7 @@ export async function GET(
         market_cap: db?.market_cap ?? 0,
         price: score?.technical_data?.price ?? 0,
         fundamental_data: score?.fundamental_data ?? null,
-        news_data: score?.news_data ?? { articles: [] },
+        news_data: newsData,
         latest_score: score
           ? {
               opportunity_score: score.opportunity_score,

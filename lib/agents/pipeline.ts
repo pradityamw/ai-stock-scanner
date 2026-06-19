@@ -552,7 +552,7 @@ export class AgentPipeline {
           fundamental_data:  res.raw_data.fundamental,
           flow_data:         res.raw_data.flow,
           risk_data:         res.raw_data.risk,
-          news_data:         { articles: res.raw_data.news },
+          news_data:         res.raw_data.news,
           sentiment_data:    res.raw_data.sentiment ?? null
         }, { onConflict: "stock_id,date" });
 

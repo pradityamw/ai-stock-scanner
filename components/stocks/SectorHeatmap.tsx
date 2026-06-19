@@ -127,10 +127,11 @@ export function SectorHeatmap({ sectors }: SectorHeatmapProps) {
                     const classification = stock.latest_score?.classification || "NEUTRAL";
                     
                     const getClassificationColor = (cls: string) => {
-                      if (cls.includes("BUY")) return "text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
-                      if (cls.includes("AVOID")) return "text-rose-400 bg-rose-500/10 border-rose-500/20";
-                      if (cls.includes("SPECULATIVE")) return "text-amber-400 bg-amber-500/10 border-amber-500/20";
-                      return "text-slate-400 bg-slate-500/10 border-white/[0.04]";
+                      if (cls === "LONGTERM") return "text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
+                      if (cls === "SWING") return "text-cyan-400 bg-cyan-500/10 border-cyan-500/20";
+                      if (cls === "INTRADAY") return "text-rose-400 bg-rose-500/10 border-rose-500/20";
+                      if (cls === "AVOID") return "text-rose-400 bg-rose-500/10 border-rose-500/20";
+                      return "text-slate-400 bg-white/[0.04] border-white/[0.06]";
                     };
 
                     const formattedPrice = stock.price > 0 ? `Rp ${stock.price.toLocaleString("id-ID")}` : "Rp –";
