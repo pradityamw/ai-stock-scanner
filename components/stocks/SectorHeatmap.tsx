@@ -16,15 +16,23 @@ export function SectorHeatmap({ sectors }: SectorHeatmapProps) {
   const [activeTabs, setActiveTabs] = useState<Record<string, "fundamentals" | "news">>({});
 
   const handleSectorClick = async (sectorName: string) => {
+    console.log("handleSectorClick triggered for:", sectorName);
+    // Temp debug alert
+    if (typeof window !== "undefined") {
+      window.alert("Clicked sector: " + sectorName);
+    }
+    
     setSelectedSector(sectorName);
     setIsLoading(true);
     setStocks([]);
     setExpandedStock(null);
     try {
       const encodedSector = encodeURIComponent(sectorName);
+      console.log("Fetching sector URL:", `/api/market/sectors/${encodedSector}`);
       const res = await fetch(`/api/market/sectors/${encodedSector}`);
-      if (!res.ok) throw new Error("Failed to fetch sector stocks");
+      if (!res.ok) throw new Error("Failed to fetch sector stocks: status " + res.status);
       const data = await res.json();
+      console.log("Sector stocks data received:", data);
       setStocks(data || []);
       // Initialize tabs for each stock
       const initialTabs: Record<string, "fundamentals" | "news"> = {};
@@ -32,8 +40,11 @@ export function SectorHeatmap({ sectors }: SectorHeatmapProps) {
         initialTabs[s.ticker] = "fundamentals";
       });
       setActiveTabs(initialTabs);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to fetch sector stocks:", err);
+      if (typeof window !== "undefined") {
+        window.alert("Error fetching sector: " + err.message);
+      }
     } finally {
       setIsLoading(false);
     }
