@@ -99,7 +99,17 @@ export class AgentPipeline {
       }
     }
 
-    const newsArticles = searchResults?.news || [];
+    const cleanTicker = ticker.replace(".JK", "").toUpperCase();
+    const cleanCompanyName = name.replace(/(Persero)|(Tbk)|\./gi, "").trim();
+    const nameWords = cleanCompanyName.split(" ").filter(w => w.length > 2);
+
+    const newsArticles = (searchResults?.news || []).filter((art: any) => {
+      const titleLower = (art.title || "").toLowerCase();
+      const mentionsTicker = titleLower.includes(cleanTicker.toLowerCase());
+      const mentionsCompany = nameWords.some(word => titleLower.includes(word.toLowerCase()));
+      return mentionsTicker || mentionsCompany;
+    });
+
     const formattedNews = newsArticles.map((art: any) => ({
       title: art.title,
       summary: art.publisher || "",
@@ -109,7 +119,8 @@ export class AgentPipeline {
 
     // Merge Yahoo Finance news + local news + real social scraping (Stockbit/Telegram/Google News)
     const socialArticles = this.socialScraper.toArticles(socialPosts);
-    const combinedNews = [...localNews, ...formattedNews, ...socialArticles];
+    // Prioritize highly targeted local & social articles first, then append Yahoo search results
+    const combinedNews = [...localNews, ...socialArticles, ...formattedNews];
 
     if (socialPosts.length > 0) {
       console.log(`[Pipeline] Social scraping: ${socialPosts.length} posts for ${ticker} (${[...new Set(socialPosts.map(p => p.source))].join(", ")})`);

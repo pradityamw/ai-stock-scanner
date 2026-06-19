@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import yahooFinance from "@/lib/yahoo";
+import { fetchLocalNews } from "@/lib/local_news";
 
 
 export async function GET(request: Request, { params }: { params: { ticker: string } }) {
@@ -68,23 +69,74 @@ export async function GET(request: Request, { params }: { params: { ticker: stri
       };
     }
 
-    // If no news articles in DB, fetch live Yahoo Finance news dynamically
-    if (!newsData.articles || newsData.articles.length === 0) {
+    // Filter out irrelevant global articles from database scores
+    if (newsData && newsData.articles) {
+      let articlesList = Array.isArray(newsData.articles) ? newsData.articles : [];
+      
+      const cleanTicker = ticker.replace(".JK", "").toUpperCase();
+      const stockName = stock?.name || info?.longName || info?.shortName || rawTicker;
+      const cleanCompanyName = stockName.replace(/(Persero)|(Tbk)|\./gi, "").trim();
+      const nameWords = cleanCompanyName.split(" ").filter((w: string) => w.length > 2);
+
+      const filteredArticles = articlesList.filter((art: any) => {
+        const titleLower = (art.title || "").toLowerCase();
+        const mentionsTicker = titleLower.includes(cleanTicker.toLowerCase());
+        const mentionsCompany = nameWords.some((word: string) => titleLower.includes(word.toLowerCase()));
+        return mentionsTicker || mentionsCompany;
+      });
+
+      newsData = {
+        summary: newsData.summary || "Analisis sentimen berita.",
+        articles: filteredArticles
+      };
+    }
+
+    // If we have fewer than 3 relevant articles, fetch live local & Yahoo news, filter, and merge them
+    if (!newsData.articles || newsData.articles.length < 3) {
       try {
-        const searchResults = await yahooFinance.search(ticker).catch(() => null);
-        if (searchResults && searchResults.news && searchResults.news.length > 0) {
-          newsData = {
-            summary: "Menampilkan berita terbaru langsung dari Yahoo Finance.",
-            articles: searchResults.news.slice(0, 5).map((art: any) => ({
-              title: art.title,
-              summary: art.publisher || "",
-              publisher: art.publisher || "Yahoo",
-              url: art.link
-            }))
-          };
-        }
+        const cleanTicker = ticker.replace(".JK", "").toUpperCase();
+        const stockName = stock?.name || info?.longName || info?.shortName || rawTicker;
+        const cleanCompanyName = stockName.replace(/(Persero)|(Tbk)|\./gi, "").trim();
+        const nameWords = cleanCompanyName.split(" ").filter((w: string) => w.length > 2);
+
+        // Fetch CNBC/Kontan local RSS and Yahoo search news in parallel
+        const [searchResults, localNews] = await Promise.all([
+          yahooFinance.search(ticker).catch(() => null),
+          fetchLocalNews(ticker, stockName).catch(() => [])
+        ]);
+
+        const filteredYahoo = (searchResults?.news || []).filter((art: any) => {
+          const titleLower = (art.title || "").toLowerCase();
+          const mentionsTicker = titleLower.includes(cleanTicker.toLowerCase());
+          const mentionsCompany = nameWords.some((word: string) => titleLower.includes(word.toLowerCase()));
+          return mentionsTicker || mentionsCompany;
+        }).map((art: any) => ({
+          title: art.title,
+          summary: art.publisher || "",
+          publisher: art.publisher || "Yahoo",
+          url: art.link
+        }));
+
+        const liveArticles = [...localNews, ...filteredYahoo];
+        
+        // Merge existing database articles with live fetched articles
+        const combined = [...(newsData.articles || []), ...liveArticles];
+        
+        // Deduplicate by title
+        const seen = new Set();
+        const deduped = combined.filter((art: any) => {
+          const key = (art.title || "").toLowerCase().trim();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+
+        newsData = {
+          summary: newsData.summary && !newsData.summary.includes("Kuba") ? newsData.summary : "Menampilkan analisis berita terhangat.",
+          articles: deduped.slice(0, 5)
+        };
       } catch (err) {
-        console.warn(`Failed to fetch live news search for ${ticker}:`, err);
+        console.warn(`Failed to fetch live fallback news for ${ticker}:`, err);
       }
     }
 
