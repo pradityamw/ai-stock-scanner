@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import { SectorData } from "@/lib/types";
-import { api } from "@/lib/api";
 import { X, ChevronDown, ChevronUp, ExternalLink, Loader2 } from "lucide-react";
 
 interface SectorHeatmapProps {
@@ -22,17 +21,14 @@ export function SectorHeatmap({ sectors }: SectorHeatmapProps) {
     setStocks([]);
     setExpandedStock(null);
     try {
-      const data = await api.getStocks({ sector: sectorName });
-      // Sort stocks by opportunity score descending
-      const sorted = (data || []).sort((a: any, b: any) => {
-        const scoreA = a.latest_score?.opportunity_score ?? 0;
-        const scoreB = b.latest_score?.opportunity_score ?? 0;
-        return scoreB - scoreA;
-      });
-      setStocks(sorted);
+      const encodedSector = encodeURIComponent(sectorName);
+      const res = await fetch(`/api/market/sectors/${encodedSector}/stocks`);
+      if (!res.ok) throw new Error("Failed to fetch sector stocks");
+      const data = await res.json();
+      setStocks(data || []);
       // Initialize tabs for each stock
       const initialTabs: Record<string, "fundamentals" | "news"> = {};
-      sorted.forEach((s: any) => {
+      (data || []).forEach((s: any) => {
         initialTabs[s.ticker] = "fundamentals";
       });
       setActiveTabs(initialTabs);
