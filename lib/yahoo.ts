@@ -41,7 +41,16 @@ const yahooFinance: any = new Proxy({} as any, {
       }
 
       const yf = await getYF();
-      const result = await yf[prop](...args);
+      
+      const timeoutMs = 6000;
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`Yahoo Finance API timeout on '${prop}' after ${timeoutMs}ms`)), timeoutMs)
+      );
+
+      const result = await Promise.race([
+        yf[prop](...args),
+        timeoutPromise
+      ]);
 
       // Save to cache
       const ttl = CACHE_TTL[prop] ?? DEFAULT_TTL;
