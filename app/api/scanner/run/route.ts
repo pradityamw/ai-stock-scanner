@@ -42,12 +42,66 @@ export async function POST(request: Request) {
         console.log("Starting background market scan...");
         await updateStatus(0, "Scanning market universe...", true);
         
-        await pipeline.runPipeline(weights, async (pct, msg) => {
+        const startTime = Date.now();
+        const results = await pipeline.runPipeline(weights, async (pct, msg) => {
           console.log(`Scan Progress [${pct}%]: ${msg}`);
           await updateStatus(pct, msg, pct < 100);
         });
         
+        const scanDurationSec = Math.round((Date.now() - startTime) / 1000);
         console.log("Background market scan completed successfully.");
+
+        // Fetch regime or general market status
+        let marketRegime = "NEUTRAL";
+        try {
+          const { data: regimeData } = await supabase
+            .from("market_regime")
+            .select("regime")
+            .order("date", { ascending: false })
+            .limit(1);
+          if (regimeData && regimeData[0]) {
+            marketRegime = regimeData[0].regime;
+          }
+        } catch (_) {}
+
+        // Send Telegram scan-completion alert
+        try {
+          const { sendScanCompletionAlert, sendStrongSignalAlert } = await import("@/lib/notifications");
+          
+          const formatResult = (r: any) => ({
+            ticker: r.ticker,
+            name: r.name,
+            score: r.scores.opportunity,
+          });
+
+          const intraday = results.filter((r) => r.classification === "INTRADAY").map(formatResult);
+          const swing = results.filter((r) => r.classification === "SWING").map(formatResult);
+          const longterm = results.filter((r) => r.classification === "LONGTERM").map(formatResult);
+
+          await sendScanCompletionAlert({
+            totalCandidates: results.length,
+            intraday,
+            swing,
+            longterm,
+            scanDurationSec,
+            marketRegime,
+          });
+
+          // Strong signals alert
+          for (const res of results) {
+            if (res.scores.opportunity >= 80) {
+              await sendStrongSignalAlert(
+                res.ticker,
+                res.name,
+                res.classification,
+                res.scores.opportunity,
+                res.ai_summary
+              );
+            }
+          }
+        } catch (teleErr) {
+          console.error("Failed to send Telegram notifications:", teleErr);
+        }
       } catch (scanErr: any) {
         console.error("Background scanner pipeline failed:", scanErr);
         await updateStatus(0, `Failed: ${scanErr.message || scanErr}`, false);

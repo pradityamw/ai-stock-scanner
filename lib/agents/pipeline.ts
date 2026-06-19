@@ -124,7 +124,8 @@ export class AgentPipeline {
     idxForeignFlow: ForeignFlowData | null,
     ihsg1wReturn?: number,
     ihsg1mReturn?: number,
-    isMarketBreadthWeak?: boolean
+    isMarketBreadthWeak?: boolean,
+    ihsgPrices?: number[]
   ) {
     const { ticker, name, prices, highs, lows, volumes } = scan;
 
@@ -132,10 +133,8 @@ export class AgentPipeline {
     const cleanCompanyName = name.replace(/(Persero)|(Tbk)|\./gi, "").trim();
     const nameWords        = cleanCompanyName.split(" ").filter((w) => w.length > 2);
 
-    // ── LONGTERM needs deeper financials; others use lighter quoteSummary ───
-    const quoteSummaryModules: string[] = timeframe === "LONGTERM"
-      ? ["financialData", "earnings", "defaultKeyStatistics", "cashflowStatementHistory", "incomeStatementHistory", "balanceSheetHistory"]
-      : ["financialData", "earnings", "defaultKeyStatistics", "cashflowStatementHistory", "incomeStatementHistory"];
+    // Fetch all needed modules including balanceSheetHistory for ROIC
+    const quoteSummaryModules = ["financialData", "earnings", "defaultKeyStatistics", "cashflowStatementHistory", "incomeStatementHistory", "balanceSheetHistory"];
 
     // ✅ Step 1: Run Yahoo + local news in parallel (fast, no Telegram yet)
     const [quoteSummary, searchResults, localNews] = await Promise.all([
@@ -196,10 +195,53 @@ export class AgentPipeline {
       try {
         const avgDailyValue =
           prices.slice(-20).reduce((sum, p, i) => sum + p * volumes[i], 0) / Math.min(20, prices.length);
-        const yFlow = await fetchForeignFlow(ticker, avgDailyValue);
-        foreignFlow = { net_buy: yFlow.net_buy, signal: yFlow.signal };
+        
+        // Calculate CMF & OBV Proxy
+        let mfMultiplierSum = 0, volumeSum = 0;
+        for (let i = Math.max(0, prices.length - 20); i < prices.length; i++) {
+          const h = highs[i], l = lows[i], c = prices[i], v = volumes[i];
+          const multiplier = h - l > 0 ? ((c - l) - (h - c)) / (h - l) : 0;
+          mfMultiplierSum += multiplier * v;
+          volumeSum += v;
+        }
+        const cmf = volumeSum > 0 ? mfMultiplierSum / volumeSum : 0;
+
+        let obv = 0;
+        const obvValues: number[] = [];
+        for (let i = 0; i < prices.length; i++) {
+          if (i === 0) {
+            obv = 0;
+          } else {
+            if (prices[i] > prices[i-1]) {
+              obv += volumes[i];
+            } else if (prices[i] < prices[i-1]) {
+              obv -= volumes[i];
+            }
+          }
+          obvValues.push(obv);
+        }
+        const obv_latest = obvValues[obvValues.length - 1] ?? 0;
+        const obv_prev5  = obvValues[obvValues.length - 6] ?? obv_latest;
+        const obv_trend = obv_latest > obv_prev5 ? "UP" : "DOWN";
+
+        let signal: "BUY" | "SELL" | "NEUTRAL" = "NEUTRAL";
+        let net_buy = 0;
+
+        if (cmf > 0.08 && obv_trend === "UP") {
+          signal = "BUY";
+          net_buy = avgDailyValue * cmf * 0.5;
+        } else if (cmf < -0.08 && obv_trend === "DOWN") {
+          signal = "SELL";
+          net_buy = avgDailyValue * cmf * 0.5;
+        } else {
+          signal = "NEUTRAL";
+          net_buy = 0;
+        }
+
+        foreignFlow = { net_buy, signal };
+        console.log(`[Pipeline:${timeframe}] Proxy flow for ${ticker}: CMF=${cmf.toFixed(3)}, OBV Trend=${obv_trend} -> ${signal}`);
       } catch (err) {
-        console.warn(`[Pipeline:${timeframe}] Yahoo flow fallback failed for ${ticker}:`, err);
+        console.warn(`[Pipeline:${timeframe}] Proxy flow fallback failed for ${ticker}:`, err);
       }
     }
 
@@ -210,19 +252,24 @@ export class AgentPipeline {
       market_cap: quoteSummary?.financialData?.marketCap,
     };
     const financials = {
-      revenueGrowth:  quoteSummary?.financialData?.revenueGrowth,
-      earningsGrowth: quoteSummary?.earnings?.earningsChart?.quarterly?.[0]?.growth,
-      returnOnEquity: quoteSummary?.defaultKeyStatistics?.returnOnEquity,
-      debtToEquity:   quoteSummary?.financialData?.debtToEquity,
-      cfo:            quoteSummary?.cashflowStatementHistory?.cashflowStatements?.[0]?.operatingCashflow?.raw ?? null,
-      netIncome:      quoteSummary?.incomeStatementHistory?.incomeStatementHistory?.[0]?.netIncome?.raw ?? null,
+      revenueGrowth:       quoteSummary?.financialData?.revenueGrowth,
+      earningsGrowth:      quoteSummary?.earnings?.earningsChart?.quarterly?.[0]?.growth,
+      returnOnEquity:      quoteSummary?.defaultKeyStatistics?.returnOnEquity,
+      debtToEquity:        quoteSummary?.financialData?.debtToEquity,
+      cfo:                 quoteSummary?.cashflowStatementHistory?.cashflowStatements?.[0]?.operatingCashflow?.raw ?? null,
+      netIncome:           quoteSummary?.incomeStatementHistory?.incomeStatementHistory?.[0]?.netIncome?.raw ?? null,
+      totalAssets:         quoteSummary?.balanceSheetHistory?.balanceSheetStatements?.[0]?.totalAssets?.raw ?? null,
+      currentLiabilities:  quoteSummary?.balanceSheetHistory?.balanceSheetStatements?.[0]?.totalCurrentLiabilities?.raw ?? null,
+      cash:                quoteSummary?.balanceSheetHistory?.balanceSheetStatements?.[0]?.cash?.raw ?? quoteSummary?.financialData?.totalCash?.raw ?? null,
+      operatingIncome:     quoteSummary?.incomeStatementHistory?.incomeStatementHistory?.[0]?.operatingIncome?.raw ?? null,
+      capex:               quoteSummary?.cashflowStatementHistory?.cashflowStatements?.[0]?.capitalExpenditures?.raw ?? null,
     };
 
-    // ── INTRADAY: fetch & check hourly chart upfront (not as late validation) ─
-    let intradayHourlyOk = true;
+    // ── INTRADAY: fetch & check hourly chart upfront ─────────────────────────
+    let hourlyAnalysis: any = null;
     if (timeframe === "INTRADAY") {
-      intradayHourlyOk = await this.verifyIntradayHourly(ticker);
-      if (!intradayHourlyOk) {
+      hourlyAnalysis = await this.getIntradayHourlyAnalysis(ticker);
+      if (!hourlyAnalysis || hourlyAnalysis.score < 55) {
         // Early exit for INTRADAY — no point computing all scores if hourly fails
         return null;
       }
@@ -232,13 +279,19 @@ export class AgentPipeline {
     const techResult   = this.techAnalyst.analyze(ticker, prices, highs, lows, volumes, ihsg1wReturn, ihsg1mReturn);
     const flowResult   = this.flowAnalyst.analyze(ticker, prices, highs, lows, volumes, foreignFlow.net_buy, foreignFlow.signal as any);
     const bandarResult = this.bandarAnalyst.analyze(ticker, prices, highs, lows, volumes, foreignFlow.signal as any);
-    const riskResult   = this.riskAnalyst.analyze(ticker, prices, highs, lows, volumes);
+    const riskResult   = this.riskAnalyst.analyze(ticker, prices, highs, lows, volumes, ihsgPrices);
 
     const fundResult      = await this.fundAnalyst.analyze(ticker, name, fundInfo, financials, { skipLLM: true });
     const newsResult      = await this.newsAnalyst.analyze(ticker, name, combinedNews, { skipLLM: true, timeframe });
     const sentimentResult = this.sentimentAnalyst.analyze(ticker, combinedNews);
 
-    const t_score    = techResult.score  ?? 50;
+    let t_score    = techResult.score  ?? 50;
+
+    // Blend hourly technical score for INTRADAY
+    if (timeframe === "INTRADAY" && hourlyAnalysis) {
+      t_score = Math.round((techResult.score * 0.4 + hourlyAnalysis.score * 0.6) * 10) / 10;
+    }
+
     const f_score    = Math.round(((flowResult.score ?? 50) * 0.65 + bandarResult.score * 0.35) * 10) / 10;
     const n_score    = newsResult.score  ?? 50;
     const fund_score = fundResult.score  ?? 50;
@@ -347,6 +400,7 @@ export class AgentPipeline {
           target_price:    targetPrice,
           stop_loss:       stopLoss,
           liquidity_grade: liqGrade,
+          hourly_analysis: hourlyAnalysis,
         },
         fundamental: { ...fundResult.metrics },
         flow: {
@@ -436,11 +490,12 @@ export class AgentPipeline {
     let m_score     = 60;
     let ihsg1wReturn = 0;
     let ihsg1mReturn = 0;
+    let ihsgPrices: number[] = [];
     if (ihsgHistory.status === "fulfilled") {
       try {
         const history    = ihsgHistory.value as any[];
         if (history && history.length >= 21) {
-          const ihsgPrices  = history.map((h: any) => h.close).filter((v: any): v is number => typeof v === "number");
+          ihsgPrices  = history.map((h: any) => h.close).filter((v: any): v is number => typeof v === "number");
           const latestPrice = ihsgPrices[ihsgPrices.length - 1];
           const ema20Arr    = EMA.calculate({ values: ihsgPrices, period: 20 });
           const ema50Arr    = EMA.calculate({ values: ihsgPrices, period: Math.min(50, ihsgPrices.length - 1) });
@@ -492,7 +547,7 @@ export class AgentPipeline {
     const scoreCandidate = (scan: ScanResult, tf: ScanTimeframe) =>
       this.computeMathScores(
         scan, tf, m_score, sectorScores, idxForeignFlow,
-        ihsg1wReturn, ihsg1mReturn, isMarketBreadthWeak
+        ihsg1wReturn, ihsg1mReturn, isMarketBreadthWeak, ihsgPrices
       ).catch((err) => {
         console.error(`[Pipeline:${tf}] Math scores failed for ${scan.ticker}:`, err);
         return null;
@@ -765,9 +820,9 @@ export class AgentPipeline {
   }
 
   // -------------------------------------------------------------------------
-  // Hourly chart confirmation for INTRADAY — now called UPFRONT, not post-hoc
+  // Hourly chart analysis for INTRADAY — calls analyzeHourly on TechnicalAnalystAgent
   // -------------------------------------------------------------------------
-  private async verifyIntradayHourly(ticker: string): Promise<boolean> {
+  private async getIntradayHourlyAnalysis(ticker: string): Promise<any | null> {
     try {
       const today       = new Date();
       const threeDaysAgo = new Date();
@@ -779,32 +834,22 @@ export class AgentPipeline {
         interval: "1h",
       });
 
-      if (!chart1h || !chart1h.quotes || chart1h.quotes.length < 5) return true;
+      if (!chart1h || !chart1h.quotes || chart1h.quotes.length < 5) return null;
 
       const hQuotes = chart1h.quotes.filter(
-        (q: any) => q.close !== undefined && q.volume !== undefined
+        (q: any) => q.close !== undefined && q.volume !== undefined && q.high !== undefined && q.low !== undefined
       );
-      if (hQuotes.length < 5) return true;
+      if (hQuotes.length < 5) return null;
 
-      const hPrices       = hQuotes.map((q: any) => q.close);
-      const hVolumes      = hQuotes.map((q: any) => q.volume);
-      const latestHClose  = hPrices[hPrices.length - 1];
-      const latestHVolume = hVolumes[hVolumes.length - 1];
+      const hPrices  = hQuotes.map((q: any) => q.close);
+      const hHighs   = hQuotes.map((q: any) => q.high);
+      const hLows    = hQuotes.map((q: any) => q.low);
+      const hVolumes = hQuotes.map((q: any) => q.volume);
 
-      // Volume surge: last hour volume > 1.5× average of previous 5 hours
-      const prev5Volumes = hVolumes.slice(-6, -1);
-      const avgHVolume   = prev5Volumes.reduce((a: number, b: number) => a + b, 0) / (prev5Volumes.length || 1);
-      const volumeSurge  = avgHVolume > 0 ? latestHVolume > avgHVolume * 1.5 : false;
-
-      // Price momentum: price above 8-period hourly SMA
-      const prev8Prices = hPrices.slice(-8);
-      const avgHPrice   = prev8Prices.reduce((a: number, b: number) => a + b, 0) / (prev8Prices.length || 1);
-      const priceMomentum = latestHClose > avgHPrice;
-
-      return volumeSurge || priceMomentum;
+      return this.techAnalyst.analyzeHourly(hPrices, hHighs, hLows, hVolumes);
     } catch (err) {
-      console.warn(`Failed to verify intraday hourly chart for ${ticker}:`, err);
-      return true; // Safe fallback
+      console.warn(`Failed to analyze intraday hourly chart for ${ticker}:`, err);
+      return null;
     }
   }
 }

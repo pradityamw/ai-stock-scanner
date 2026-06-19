@@ -15,6 +15,10 @@
     {
       "path": "/api/reports/generate?report_type=POST_MARKET",
       "schedule": "30 9 * * 1-5"
+    },
+    {
+      "path": "/api/cron/daily-scan",
+      "schedule": "30 9 * * 1-5"
     }
   ]
 }

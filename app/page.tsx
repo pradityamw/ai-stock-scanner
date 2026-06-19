@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import useSWR from "swr";
 import { api } from "@/lib/api";
+import { IDX_STOCK_UNIVERSE } from "@/lib/market_universe";
 import { StockCard } from "@/components/stocks/StockCard";
 import { SectorHeatmap } from "@/components/stocks/SectorHeatmap";
 import { AgentProgress } from "@/components/stocks/AgentProgress";
@@ -126,12 +127,12 @@ export default function DashboardPage() {
               ACTIVE NODES
             </div>
             <div className="text-[10px] text-slate-500 font-mono mt-1.5">
-              Gemini LLM Engine Online · 8 Agents
+              Gemini LLM Engine Online · 13 Agents Active
             </div>
           </div>
           <div className="border-t border-white/[0.04] pt-3 flex items-center justify-between">
-            <span className="text-[11px] text-slate-500">Scan Universe: 140 Tickers</span>
-            <span className="text-[11px] text-emerald-400 font-bold font-mono">100% OK</span>
+            <span className="text-[11px] text-slate-500">Scan Universe: {IDX_STOCK_UNIVERSE.length} Tickers</span>
+            <span className="text-[11px] text-emerald-400 font-bold font-mono">13 Agents Active</span>
           </div>
         </div>
 
@@ -152,8 +153,8 @@ export default function DashboardPage() {
             </div>
           </div>
           <div className="border-t border-white/[0.04] pt-3 flex items-center justify-between">
-            <span className="text-[11px] text-slate-500">Latency Index</span>
-            <span className="text-[11px] text-emerald-400 font-bold font-mono">4.2 ms</span>
+            <span className="text-[11px] text-slate-500">Connection</span>
+            <span className="text-[11px] text-emerald-400 font-bold font-mono">Supabase Connected</span>
           </div>
         </div>
       </div>

@@ -29,6 +29,18 @@ export interface TechnicalResult {
   };
 }
 
+/** Result from 1h chart analysis — used exclusively for INTRADAY scoring */
+export interface HourlyTechnicalResult {
+  score: number;             // 0–100 hourly technical score
+  volumeSurge: boolean;      // last candle volume > 1.5× avg5h
+  priceMomentum: boolean;    // price above 8-period SMA
+  hourlyRsi: number;         // RSI(14) on 1h data
+  hourlyMacdBull: boolean;   // MACD histogram positive
+  hourlyAdxTrend: string;    // STRONG / MODERATE / WEAK / SIDEWAYS
+  atrExtension: number;      // how many ATRs price moved in last candle
+  summary: string;
+}
+
 // ---------------------------------------------------------------------------
 // Calculate Weekly Trend Confirmation using Weekly EMA
 // ---------------------------------------------------------------------------
@@ -362,5 +374,146 @@ export class TechnicalAnalystAgent {
         entry_timing_status: "WAIT PULLBACK"
       },
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // analyzeHourly — Proper 1h chart scoring for INTRADAY candidates
+  // Called UPFRONT in pipeline.ts before daily analysis to gate intraday picks.
+  // Returns a numeric score 0-100 (replaces old binary verifyIntradayHourly).
+  // -------------------------------------------------------------------------
+  analyzeHourly(
+    prices:  number[],
+    highs:   number[],
+    lows:    number[],
+    volumes: number[]
+  ): HourlyTechnicalResult {
+    const defaultHourly: HourlyTechnicalResult = {
+      score: 50,
+      volumeSurge: false,
+      priceMomentum: false,
+      hourlyRsi: 50,
+      hourlyMacdBull: false,
+      hourlyAdxTrend: "SIDEWAYS",
+      atrExtension: 0,
+      summary: "Insufficient hourly data.",
+    };
+
+    if (!prices || prices.length < 14) return defaultHourly;
+
+    try {
+      const n = prices.length;
+      const lastClose  = prices[n - 1];
+      const prevClose  = prices[n - 2];
+      const lastVolume = volumes[n - 1];
+
+      // ── Volume Surge: last candle vs 5-period avg ─────────────────────────
+      const prev5Vol   = volumes.slice(-6, -1);
+      const avgVol5    = prev5Vol.reduce((a, b) => a + b, 0) / (prev5Vol.length || 1);
+      const volumeSurge = avgVol5 > 0 && lastVolume > avgVol5 * 1.5;
+
+      // ── Price Momentum: above 8-period SMA ───────────────────────────────
+      const sma8Arr    = prices.slice(-8);
+      const sma8       = sma8Arr.reduce((a, b) => a + b, 0) / (sma8Arr.length || 1);
+      const priceMomentum = lastClose > sma8;
+
+      // ── Hourly RSI(14) ────────────────────────────────────────────────────
+      const rsiArr     = RSI.calculate({ values: prices, period: 14 });
+      const hourlyRsi  = rsiArr.length > 0 ? rsiArr[rsiArr.length - 1] : 50;
+
+      // ── Hourly MACD(5,13,5) — faster params for 1h ───────────────────────
+      let hourlyMacdBull = false;
+      if (prices.length >= 20) {
+        const macdArr = MACD.calculate({
+          values:           prices,
+          fastPeriod:       5,
+          slowPeriod:       13,
+          signalPeriod:     5,
+          SimpleMAOscillator: false,
+          SimpleMASignal:     false,
+        });
+        if (macdArr.length > 0) {
+          const last = macdArr[macdArr.length - 1];
+          hourlyMacdBull = (last.histogram ?? 0) > 0;
+        }
+      }
+
+      // ── Hourly ADX(7) — shorter period for 1h ────────────────────────────
+      let hourlyAdxTrend = "SIDEWAYS";
+      if (prices.length >= 10 && highs.length >= 10 && lows.length >= 10) {
+        const adxArr = ADX.calculate({
+          close:  prices.slice(-24),
+          high:   highs.slice(-24),
+          low:    lows.slice(-24),
+          period: 7,
+        });
+        if (adxArr.length > 0) {
+          const adxVal = adxArr[adxArr.length - 1].adx ?? 0;
+          hourlyAdxTrend =
+            adxVal >= 30 ? "STRONG" :
+            adxVal >= 20 ? "MODERATE" :
+            adxVal >= 14 ? "WEAK" : "SIDEWAYS";
+        }
+      }
+
+      // ── ATR Extension: how many hourly ATRs moved in last candle ──────────
+      let atrExtension = 0;
+      if (prices.length >= 14) {
+        const atrArr = ATR.calculate({ close: prices, high: highs, low: lows, period: 7 });
+        const atrVal = atrArr.length > 0 ? atrArr[atrArr.length - 1] : 0;
+        const lastMove = Math.abs(lastClose - prevClose);
+        atrExtension = atrVal > 0 ? Math.round((lastMove / atrVal) * 100) / 100 : 0;
+      }
+
+      // ── Score Aggregation ─────────────────────────────────────────────────
+      let score = 40.0; // base
+
+      // Volume surge: strong intraday signal
+      if (volumeSurge)     score += 20;
+
+      // RSI zone
+      if (hourlyRsi >= 55 && hourlyRsi <= 70) score += 15; // bullish momentum, not overbought
+      else if (hourlyRsi > 70)                score -= 5;  // overbought
+      else if (hourlyRsi < 35)                score -= 10; // oversold/weak
+
+      // Price above SMA8
+      if (priceMomentum)   score += 10;
+
+      // MACD bull
+      if (hourlyMacdBull)  score += 10;
+
+      // ADX trend
+      if      (hourlyAdxTrend === "STRONG")   score += 10;
+      else if (hourlyAdxTrend === "MODERATE") score += 5;
+      else if (hourlyAdxTrend === "SIDEWAYS") score -= 10;
+
+      // ATR Extension penalty (chasing if too extended)
+      if (atrExtension > 3.0) score -= 15; // price moved too far, risky entry
+      else if (atrExtension > 2.0) score -= 5;
+
+      score = Math.max(0, Math.min(100, score));
+
+      const signals: string[] = [];
+      if (volumeSurge)       signals.push("Volume surge");
+      if (priceMomentum)     signals.push("Price above SMA8");
+      if (hourlyMacdBull)    signals.push("MACD bull");
+      if (hourlyRsi >= 55 && hourlyRsi <= 70) signals.push(`RSI ${hourlyRsi.toFixed(0)} momentum`);
+      if (hourlyAdxTrend !== "SIDEWAYS") signals.push(`ADX ${hourlyAdxTrend}`);
+
+      return {
+        score: Math.round(score * 100) / 100,
+        volumeSurge,
+        priceMomentum,
+        hourlyRsi: Math.round(hourlyRsi * 100) / 100,
+        hourlyMacdBull,
+        hourlyAdxTrend,
+        atrExtension,
+        summary: signals.length > 0
+          ? `Intraday momentum: ${signals.join(", ")}.`
+          : "Hourly chart sideways — no clear intraday trigger.",
+      };
+    } catch (e) {
+      console.warn("[Technical] analyzeHourly failed:", e);
+      return defaultHourly;
+    }
   }
 }
